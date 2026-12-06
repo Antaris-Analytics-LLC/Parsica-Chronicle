@@ -1,0 +1,11 @@
+# The hook launcher runs in bash on every system. A checkout that turns line endings into Windows ones (Git's
+# usual setting there) would leave a carriage return on every line, which bash does not read as an end of line.
+*.sh text eol=lf
+
+# The pages' fonts are binary: never a line ending changed, never a text diff.
+*.woff2 binary
+
+# Every file the package ships under static/ is held to its SHA-256 in PROVENANCE.md (tools/check_tree.py), so Git
+# never changes a line ending in any of them, on any system: the brand art and the license texts come out of a
+# checkout byte for byte as they went in.
+src/parsica_chronicle/static/** -text

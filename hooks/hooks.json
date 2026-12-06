@@ -1,0 +1,34 @@
+{
+  "description": "Parsica Chronicle: the journal as a session starts, and a copy of each turn. Each hook hands its JSON to the Chronicle set up on this computer, and does nothing until it is set up.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/chronicle-hook.sh\" start", "timeout": 30 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/chronicle-hook.sh\" turn", "timeout": 10, "async": true }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/chronicle-hook.sh\" turn", "timeout": 10, "async": true }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/chronicle-hook.sh\" end", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}

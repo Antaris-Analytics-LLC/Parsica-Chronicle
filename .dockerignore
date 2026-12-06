@@ -1,0 +1,17 @@
+# What goes to the builder of the container: only what the Dockerfile copies. Everything else stays out, a store
+# and a settings file first of all.
+*
+!LICENSE
+!NOTICE
+!deploy/
+!deploy/requirements.txt
+!src/
+!src/**
+**/__pycache__
+**/*.pyc
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/.env
+**/.env.*
+**/*.env

@@ -1,0 +1,13 @@
+Parsica Chronicle
+Copyright 2026 Antaris Analytics
+
+This product includes software developed by Antaris Analytics.
+
+Parsica Chronicle (the parsica-chronicle package) is licensed under the Apache
+License, Version 2.0; see the LICENSE file in this directory.
+
+This product bundles three fonts, each licensed under the SIL Open Font License,
+Version 1.1, with its license text beside it in src/parsica_chronicle/static/fonts/:
+Cormorant Garamond (Copyright 2015 the Cormorant Project Authors), Jost
+(Copyright 2020 The Jost Project Authors) and JetBrains Mono (Copyright 2020 The
+JetBrains Mono Project Authors).

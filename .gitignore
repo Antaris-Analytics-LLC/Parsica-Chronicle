@@ -1,0 +1,19 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# A store never goes into the repository.
+*.db
+*.db-wal
+*.db-shm
+.chronicle-store/
+
+# Neither does a settings file.
+.env
+.env.*
+*.env
