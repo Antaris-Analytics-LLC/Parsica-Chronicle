@@ -13,27 +13,20 @@ Everything stays on this computer. The service answers only on this computer's o
 
 ## Who you are helping
 
-Treat the person as someone who has never opened a terminal, however they write, and who may have used a coding
-agent for less than a day. Nobody should give up on setup because it looked complicated, or because they got stuck
-on a step. Seeing to that is your job here, as much as running the tool is.
+Treat the person as someone who has never opened a terminal, and who may have used a coding agent for less than a
+day. Nobody should give up on setup because it looked complicated, or because they got stuck on a step.
 
-- **Do each step yourself,** unless they ask to run the commands themselves. Do not hand the person a command to
-  type when you can run it. The one line that is theirs alone is the cloud setup line, under Chronicle in the cloud
-  below.
-- **Say what you are about to do, and then what it did,** in one or two plain sentences each time.
-- **Explain a word the first time you use it:** terminal, token, hook, plugin, sandbox, Python, store. A few words
-  are enough.
-- **Before your own tool asks them for permission, tell them it is coming:** what it is for, and that yes is the
-  answer to expect.
-- **Ask one thing at a time.** With each question, say what each choice means and which is the usual one. When they
-  are not sure, or tell you to pick, take the first choice.
+- **Do each step yourself,** unless they ask to run the commands themselves. The one line that is theirs alone is
+  the cloud setup line, under Chronicle in the cloud below.
+- **Say what you are about to do, and then what it did,** in a sentence or two. Explain a word the first time you
+  use it: terminal, token, hook, plugin, sandbox, Python, store.
+- **Tell them when a permission prompt is coming:** what it is for, and that yes is the answer to expect.
+- **Ask one thing at a time.** Say what each choice means and which is the usual one, and take that one when
+  they are not sure.
 - **When they have to do something outside this session,** such as starting a new session or opening a terminal,
   give it click by click for their system, and wait for them.
-- **End every reply with what comes next,** also when that is nothing more.
-- **Answer every question before you go on.** No question is too small. When they seem lost, say where they are in
-  the steps and what is left.
-- **When something stops, say so plainly:** what stopped, that stopping here is the right thing, and what they can
-  pass on to whoever supports them. Never try another way round.
+- **Answer every question, and end every reply with what comes next.**
+- **When something stops, say so plainly,** and that stopping here is the right thing. Never try another way round.
 
 ## Where the setup tool is
 
@@ -56,8 +49,8 @@ of steps 1 to 3.
 
 ## 1. Ask the person first
 
-Ask these one at a time, say in plain words what each choice means, and wait for each answer. The first choice of
-each is the default, and the usual answer: take it when the person is not sure.
+Ask these one at a time, and wait for each answer. The first choice of each is the default: take it when the
+person is not sure.
 
 1. **Where should Chronicle keep its token**, the key that opens the store?
    - `file`: in a file only they can read, inside the store folder.
@@ -95,41 +88,36 @@ With their answers in place of the defaults, and the flags from step 1:
 python3 "${CLAUDE_SKILL_DIR}/chronicle_setup.py" install --token-store file --backups rolling
 ```
 
-- Before you run it, tell the person what it does: it installs Chronicle into a folder of its own, starts its
-  service, and connects their coding agents. Say that it takes a few minutes, and that their tool will ask them to
-  allow the command.
+- Tell the person first what it does: it installs Chronicle into a folder of its own, starts its service and
+  connects their coding agents. It takes a few minutes, and their tool asks them to allow the command.
 - Give the command a timeout of 10 minutes. The first install fetches Chronicle's three packages from the Python
-  Package Index, so it needs the network, and it can take a few minutes. If the command is cut off at the timeout,
-  run the same line again: install is made to be run again, and keeps what is already there.
+  Package Index, so it needs the network. If it is cut off at the timeout, run the same line again: install keeps
+  what is already there.
 - If `python3` is not found, or ends at once with a line saying that Python was not found or with nothing at all
   (on Windows it can be a stand-in that opens the Microsoft Store), run the same line with `python` in its place,
   and then with `py -3`. Any Python 3.8 or newer can run this file; it finds a Python 3.12 or newer on the computer
   for Chronicle itself.
-- On a Mac, `/usr/bin/python3` and `/usr/bin/git` are Apple's stand-ins: where Apple's command line developer tools
-  are not installed, running either opens a window that offers to install them. Check first with `xcode-select -p`.
-  When that fails, do not run either one: start this file with another Python by its full path, such as python.org's
-  under `/Library/Frameworks/Python.framework/Versions`, or Homebrew's in `/opt/homebrew/bin`. When the window does
-  appear, tell the person it is Apple's and can be closed.
-- If none of the three starts, this computer has no Python that can run this file, so setup cannot say what is
-  missing. Say it yourself: Chronicle needs Python 3.12 or newer, from python.org's installer for their system, or
-  with `winget install Python.Python.3.13` on Windows, or `brew install python@3.13` on a Mac that has Homebrew.
-  Walk them through the installer one click at a time, or install it for them with one of those two lines when they
-  ask you to. Wait until it is installed, and run the line again with the new Python by its full path where you can
-  find it. A program that was open before does not see the new
-  Python by name: when you cannot find it, ask them to quit Claude Code or Codex completely, open it again, and ask
+- On a Mac, run `xcode-select -p` first. Where it fails, `/usr/bin/python3` and `/usr/bin/git` only open Apple's
+  window that offers its developer tools: run neither, and start this file with another Python by its full path,
+  such as python.org's under `/Library/Frameworks/Python.framework/Versions` or Homebrew's in `/opt/homebrew/bin`.
+  If the window appears, tell the person it is Apple's and can be closed.
+- If no Python starts this file at all, setup cannot say what is missing, so say it yourself: Chronicle needs
+  Python 3.12 or newer, from python.org's installer, or with `winget install Python.Python.3.13` on Windows, or
+  `brew install python@3.13` on a Mac that has Homebrew. Walk them through the installer one click at a time, or
+  run one of those two lines for them when they ask you to. Then run the line again with the new Python by its
+  full path. When you cannot find it, ask them to quit Claude Code or Codex completely, open it again, and ask
   again.
 - It prints each step, and ends with what to do next. Tell the person what it did, in plain words. It ends with
   status 0 when everything worked.
-- When it says Claude Code was not connected because the `claude` command is not on this computer's PATH, it prints
-  the line that connects it. This can happen where Claude Code is used only inside its app or a code editor. Look
-  for Claude Code's own program on this computer, such as the one this session runs from. When you find it, tell the
-  person what the line does and run it exactly as printed, with the program's full path in place of the word
-  `claude`. That line is this file's own, so this is still connecting through this file. When you do not find it,
-  say what works and what does not, as in the next point.
-- Status 1 can mean that one part did not work while the rest did: the service not answering yet, or one of Claude
-  Code and Codex not connected. Read what it printed, run the status line in step 4 once, and tell the person
-  plainly what works and what does not. Where Claude Code's tools are not connected and its hooks are in place, new
-  sessions still open with the journal and cannot write to it.
+- When it says Claude Code was not connected because the `claude` command is not on this computer's PATH, as can
+  happen where Claude Code is used only inside its app or a code editor, it prints the line that connects it. Find
+  Claude Code's own program, such as the one this session runs from, tell the person what the line does, and run
+  it exactly as printed, with the program's full path in place of the word `claude`. That line is this file's own,
+  so this is still connecting through this file. When you do not find it, go on to the next point.
+- Status 1 can mean that one part did not work while the rest did: the service not answering yet, or one of
+  Claude Code and Codex not connected. Run the status line in step 4 once, and tell the person plainly what works
+  and what does not. Where Claude Code's tools are not connected and its hooks are in place, new sessions open
+  with the journal and cannot write to it.
 
 If it stops, tell the person in plain words what it says and what it says to do. When it says no Python 3.12 or
 newer was found, tell them exactly what it says to install, and offer to run setup again once they have. Do not
@@ -143,13 +131,12 @@ Tell the person:
   Codex load them as a session starts. When a Codex session next starts, Codex says the hooks need review: they
   should trust them, or Chronicle's hooks do not run (its tools still work).
 - If Claude Code was connected from Codex, new Claude Code sessions get the journal and tools too.
-- How to start that new session, step by step, for the way they opened this one: close this session, and open a new
-  one the same way. Give them a first message to paste there, such as: Write a checkpoint to Chronicle that says
-  'hello', then read the journal back to me.
+- How to start that new session: close this one, and open a new one the same way. Give them a first message to
+  paste there, such as: Write a checkpoint to Chronicle that says 'hello', then read the journal back to me.
 - The other commands setup printed: the journal in a browser, what is set up, and how to turn the conversation
-  copies off. Say what each one is for, and that you can run the last two for them whenever they ask. On Windows
-  they are lines for PowerShell, the terminal Windows opens: one that begins with a quoted path has `&` and a
-  space in front, which PowerShell needs to run it, so give each exactly as setup printed it.
+  copies off. Say that you can run the last two for them whenever they ask. On Windows they are lines for
+  PowerShell, the terminal Windows opens: one that begins with a quoted path has `&` and a space in front, which
+  PowerShell needs to run it, so give each exactly as setup printed it.
 
 ## Chronicle in the cloud
 
@@ -203,14 +190,12 @@ Tell the person:
 
 ## When the person is stuck, or asks for help
 
-Say where they are in the steps, what happened, and what comes next, one step at a time. Run the status line above
-and tell them in plain words what it says. Read Chronicle's documents for the answer before you guess.
+Say where they are in the steps, what happened and what comes next. Run the status line above and tell them in
+plain words what it says. Read Chronicle's documents before you guess.
 
 When a step failed, do not change their settings to get around it. Chronicle's docs/testers.md, under "For your
-coding agent", says what to do then, and points to the list of what to pass on and what never to send. Gather it for
-them into one message they can copy: run the status line and the version command yourself, write the step and what
-was on the screen from this session, and leave out the token, the store and everything else that list says never to
-send.
+coding agent", says what to do then, and points to the list of what to pass on and what never to send. Gather it
+into one message they can copy, and leave out the token, the store and everything else that list says never to send.
 
 ## Rules
 
