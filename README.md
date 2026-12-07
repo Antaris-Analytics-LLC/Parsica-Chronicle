@@ -9,6 +9,9 @@ and Codex. A session writes down what it finished, what was decided and what com
 session, on any of those tools, opens the journal first and picks the work up from there, so running
 out of context or switching tools costs you nothing.
 
+**New here?** You paste one message, and your coding agent sets Chronicle up for you. Start at
+[Set it up](docs/testers.md#set-it-up).
+
 > **Status: beta.** What is listed under [What is here](docs/development.md#what-is-here) works and is
 > tested. The everyday setup is here, in four parts: a service on your own computer (see [On your own computer](docs/local.md#on-your-own-computer)), the bridge that connects
 > Claude Code and Codex to it, a Claude Code plugin that sets it all up when you ask, with Codex
@@ -114,9 +117,12 @@ and its `for` only says who it is meant for.
 
 ## Start here
 
-**One of the first testers?** Chronicle's code is in its public repository, and
-[Get the copy](docs/testers.md#get-the-copy) gives the address and two ways to fetch it. Start with
-[For the first testers](docs/testers.md#for-the-first-testers): your coding agent sets Chronicle up for you.
+**New here, or one of the first testers?** You type no commands. Open Claude Code or Codex on your own computer,
+paste in the one message under [Set it up](docs/testers.md#set-it-up), and your agent downloads Chronicle and sets
+it up for you. Stuck at any point? Ask your agent: [If you get stuck](docs/testers.md#if-you-get-stuck) has a
+message to paste.
+
+The rest of this part is for setting it up by hand, and for the cloud.
 
 **On your own computer.** One Chronicle service on your computer, for that computer only. Its first step:
 
@@ -154,18 +160,18 @@ to Chronicle updates the document its text lives in, in the same pull request.
 
 - [For Chronicle's first testers](docs/testers.md)
   - [For the first testers](docs/testers.md#for-the-first-testers)
-    - [What has had a real run, and what has not](docs/testers.md#what-has-had-a-real-run-and-what-has-not)
-    - [What it costs](docs/testers.md#what-it-costs)
-    - [What you need](docs/testers.md#what-you-need)
-    - [Get the copy](docs/testers.md#get-the-copy)
-    - [Ask your coding agent](docs/testers.md#ask-your-coding-agent)
-    - [The local setup, step by step](docs/testers.md#the-local-setup-step-by-step)
-    - [The cloud setup at Fly.io, step by step](docs/testers.md#the-cloud-setup-at-flyio-step-by-step)
-    - [What went wrong in the first runs](docs/testers.md#what-went-wrong-in-the-first-runs)
-    - [Check that it works](docs/testers.md#check-that-it-works)
-    - [When something goes wrong, what to send Jake](docs/testers.md#when-something-goes-wrong-what-to-send-jake)
-    - [Update, back up and remove](docs/testers.md#update-back-up-and-remove)
+    - [Set it up](docs/testers.md#set-it-up)
+    - [If you get stuck](docs/testers.md#if-you-get-stuck)
+    - [Good to know](docs/testers.md#good-to-know)
     - [For your coding agent](docs/testers.md#for-your-coding-agent)
+    - [When something goes wrong, what to send Jake](docs/testers.md#when-something-goes-wrong-what-to-send-jake)
+    - [What has had a real run, and what has not](docs/testers.md#what-has-had-a-real-run-and-what-has-not)
+    - [The cloud setup at Fly.io](docs/testers.md#the-cloud-setup-at-flyio)
+    - [Update, back up and remove](docs/testers.md#update-back-up-and-remove)
+    - [If a step needs a terminal](docs/testers.md#if-a-step-needs-a-terminal)
+    - [One more test, if you are comfortable in a terminal](docs/testers.md#one-more-test-if-you-are-comfortable-in-a-terminal)
+    - [Doing it by hand](docs/testers.md#doing-it-by-hand)
+    - [What went wrong in the first runs](docs/testers.md#what-went-wrong-in-the-first-runs)
 - [What Chronicle does](docs/features.md)
   - [What it does](docs/features.md#what-it-does)
   - [Conversation copies](docs/features.md#conversation-copies)

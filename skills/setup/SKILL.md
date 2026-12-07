@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Set up Parsica Chronicle on this computer, or connect this computer to the person's own Chronicle in the cloud; check, update, repair or remove it, and connect Codex and Claude Code to it. Use when the person asks to set up, install, connect, update, repair, check or remove Chronicle, to connect to their Chronicle in the cloud, or to connect Codex or Claude Code to it, or when a session-start note says Chronicle is not set up yet, that it was removed, or that its plugin and program versions differ.
+description: Set up Parsica Chronicle on this computer, or connect this computer to the person's own Chronicle in the cloud; check, update, repair or remove it, and connect Codex and Claude Code to it. Use when the person asks to set up, install, connect, update, repair, check or remove Chronicle, to connect to their Chronicle in the cloud, or to connect Codex or Claude Code to it, or when a session-start note says Chronicle is not set up yet, that it was removed, or that its plugin and program versions differ. Use it too when the person is stuck with Chronicle's setup, or asks for help with it.
 ---
 
 # Set up Parsica Chronicle
@@ -10,6 +10,23 @@ Setup installs the Chronicle program into a private folder, starts its service, 
 to it. Each new session then gets the journal as it starts, and a copy of each conversation is kept.
 
 Everything stays on this computer. The service answers only on this computer's own address, 127.0.0.1.
+
+## Who you are helping
+
+Treat the person as someone who has never opened a terminal, and who may have used a coding agent for less than a
+day. Nobody should give up on setup because it looked complicated, or because they got stuck on a step.
+
+- **Do each step yourself,** unless they ask to run the commands themselves. The one line that is theirs alone is
+  the cloud setup line, under Chronicle in the cloud below.
+- **Say what you are about to do, and then what it did,** in a sentence or two. Explain a word the first time you
+  use it: terminal, token, hook, plugin, sandbox, Python, store.
+- **Tell them when a permission prompt is coming:** what it is for, and that yes is the answer to expect.
+- **Ask one thing at a time.** Say what each choice means and which is the usual one, and take that one when
+  they are not sure.
+- **When they have to do something outside this session,** such as starting a new session or opening a terminal,
+  give it click by click for their system, and wait for them.
+- **Answer every question, and end every reply with what comes next.**
+- **When something stops, say so plainly,** and that stopping here is the right thing. Never try another way round.
 
 ## Where the setup tool is
 
@@ -25,14 +42,15 @@ approve, and tell them why first.
 ## 0. On this computer, or in the cloud
 
 Ask first, unless they already said: **should Chronicle run on this computer, or connect to their own Chronicle in
-the cloud?** On this computer is the default, and what most people want. In the cloud means a Chronicle of their
-own at Render, which Claude on the web and the phone and ChatGPT reach as well; Chronicle's docs/cloud.md, under "In
-your own cloud account", says how to make one. For the cloud, go to "Chronicle in the cloud" below instead of steps 1 to
-3.
+the cloud?** On this computer is the default, and what most people want. In the cloud means a Chronicle of their own
+at Render or at Fly.io, which Claude on the web and the phone and ChatGPT reach as well; Chronicle's docs/cloud.md,
+under "In your own cloud account", says how to make one. For the cloud, go to "Chronicle in the cloud" below instead
+of steps 1 to 3.
 
 ## 1. Ask the person first
 
-Ask these, together if you can, and wait for the answers. The first choice of each is the default.
+Ask these one at a time, and wait for each answer. The first choice of each is the default: take it when the
+person is not sure.
 
 1. **Where should Chronicle keep its token**, the key that opens the store?
    - `file`: in a file only they can read, inside the store folder.
@@ -46,7 +64,9 @@ Then the other client on this computer:
 
 - **In Claude Code:** if the `codex` command is on this computer, ask: **should every Codex session get the same
   journal and tools too?** If yes, add `--codex` to the install line below. If they want one project's Codex
-  sessions only, add `--codex-project` and that project's folder instead.
+  sessions only, add `--codex-project` and that project's folder instead. Ask too when there is no `codex` command
+  and a `.codex` folder is in their home folder: Codex used only in its app has no command, and setup connects it
+  all the same.
 - **In Codex:** Codex is the one being set up, so always add `--codex` to the install line below (or
   `--codex-project` and a project's folder, for that project's sessions only). If the `claude` command is on this
   computer, ask: **should every Claude Code session get the same journal and tools too?** If yes, add
@@ -68,17 +88,40 @@ With their answers in place of the defaults, and the flags from step 1:
 python3 "${CLAUDE_SKILL_DIR}/chronicle_setup.py" install --token-store file --backups rolling
 ```
 
+- Tell the person first what it does: it installs Chronicle into a folder of its own, starts its service and
+  connects their coding agents. It takes a few minutes, and their tool asks them to allow the command.
 - Give the command a timeout of 10 minutes. The first install fetches Chronicle's three packages from the Python
-  Package Index, so it needs the network, and it can take a few minutes.
-- If `python3` is not found, or ends at once without printing anything (on Windows it can be a stand-in that opens
-  the Microsoft Store), run the same line with `python` in its place, and then with `py -3`. Any Python 3.8 or newer
-  can run this file; it finds a Python 3.12 or newer on the computer for Chronicle itself.
+  Package Index, so it needs the network. If it is cut off at the timeout, run the same line again: install keeps
+  what is already there.
+- If `python3` is not found, or ends at once with a line saying that Python was not found or with nothing at all
+  (on Windows it can be a stand-in that opens the Microsoft Store), run the same line with `python` in its place,
+  and then with `py -3`. Any Python 3.8 or newer can run this file; it finds a Python 3.12 or newer on the computer
+  for Chronicle itself.
+- On a Mac, run `xcode-select -p` first. Where it fails, `/usr/bin/python3` and `/usr/bin/git` only open Apple's
+  window that offers its developer tools: run neither, and start this file with another Python by its full path,
+  such as python.org's under `/Library/Frameworks/Python.framework/Versions` or Homebrew's in `/opt/homebrew/bin`.
+  If the window appears, tell the person it is Apple's and can be closed.
+- If no Python starts this file at all, setup cannot say what is missing, so say it yourself: Chronicle needs
+  Python 3.12 or newer, from python.org's installer, or with `winget install Python.Python.3.13` on Windows, or
+  `brew install python@3.13` on a Mac that has Homebrew. Walk them through the installer one click at a time, or
+  run one of those two lines for them when they ask you to. Then run the line again with the new Python by its
+  full path. When you cannot find it, ask them to quit Claude Code or Codex completely, open it again, and ask
+  again.
 - It prints each step, and ends with what to do next. Tell the person what it did, in plain words. It ends with
   status 0 when everything worked.
+- When it says Claude Code was not connected because the `claude` command is not on this computer's PATH, as can
+  happen where Claude Code is used only inside its app or a code editor, it prints the line that connects it. Find
+  Claude Code's own program, such as the one this session runs from, tell the person what the line does, and run
+  it exactly as printed, with the program's full path in place of the word `claude`. That line is this file's own,
+  so this is still connecting through this file. When you do not find it, go on to the next point.
+- Status 1 can mean that one part did not work while the rest did: the service not answering yet, or one of
+  Claude Code and Codex not connected. Run the status line in step 4 once, and tell the person plainly what works
+  and what does not. Where Claude Code's tools are not connected and its hooks are in place, new sessions open
+  with the journal and cannot write to it.
 
-If it stops, tell the person what it says and what it says to do. When it says no Python 3.12 or newer was found,
-tell them exactly what it says to install, and offer to run setup again once they have. Do not install Python or
-anything else yourself unless they ask you to, and never run setup with sudo.
+If it stops, tell the person in plain words what it says and what it says to do. When it says no Python 3.12 or
+newer was found, tell them exactly what it says to install, and offer to run setup again once they have. Do not
+install Python or anything else yourself unless they ask you to, and never run setup with sudo.
 
 ## 3. After setup
 
@@ -88,15 +131,19 @@ Tell the person:
   Codex load them as a session starts. When a Codex session next starts, Codex says the hooks need review: they
   should trust them, or Chronicle's hooks do not run (its tools still work).
 - If Claude Code was connected from Codex, new Claude Code sessions get the journal and tools too.
+- How to start that new session: close this one, and open a new one the same way. Give them a first message to
+  paste there, such as: Write a checkpoint to Chronicle that says 'hello', then read the journal back to me.
 - The other commands setup printed: the journal in a browser, what is set up, and how to turn the conversation
-  copies off. On Windows they are lines for PowerShell, the terminal Windows opens: one that begins with a quoted
-  path has `&` and a space in front, which PowerShell needs to run it, so give each exactly as setup printed it.
+  copies off. Say that you can run the last two for them whenever they ask. On Windows they are lines for
+  PowerShell, the terminal Windows opens: one that begins with a quoted path has `&` and a space in front, which
+  PowerShell needs to run it, so give each exactly as setup printed it.
 
 ## Chronicle in the cloud
 
 1. Ask where this computer should keep the token: in a file only they can read (the default), or in this
    computer's keychain. Ask about the other client on this computer as in step 1.
-2. Run the install line for the cloud, with their answers (`--token-store keychain`, and the flags from step 1):
+2. Run the install line for the cloud, with their answers (`--token-store keychain` when they chose the keychain,
+   and the flags from step 1):
 
    ```bash
    python3 "${CLAUDE_SKILL_DIR}/chronicle_setup.py" install --cloud --token-store file
@@ -140,6 +187,15 @@ Tell the person:
 - **Set it up again after a remove**, or when a session-start note says Chronicle was removed: run the update line
   above. It keeps the store, the token and every choice, switches the hooks and tools back on, and connects Claude
   Code and Codex as they were.
+
+## When the person is stuck, or asks for help
+
+Say where they are in the steps, what happened and what comes next. Run the status line above and tell them in
+plain words what it says. Read Chronicle's documents before you guess.
+
+When a step failed, do not change their settings to get around it. Chronicle's docs/testers.md, under "For your
+coding agent", says what to do then, and points to the list of what to pass on and what never to send. Gather it
+into one message they can copy, and leave out the token, the store and everything else that list says never to send.
 
 ## Rules
 
