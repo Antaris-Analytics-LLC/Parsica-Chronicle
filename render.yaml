@@ -1,0 +1,30 @@
+# Chronicle on Render: one web service, built from the Dockerfile in this repository, and the disk its store lives on.
+# The "Deploy to Render" link in the README reads this file, and so does Render's "New Blueprint" for a copy of the
+# repository. docs/cloud.md, under "In your own cloud account", walks through both.
+#
+# Nothing here is a secret. The token is made by Render when the service is first created, and kept as a setting of
+# your own Render account.
+
+services:
+  - type: web
+    name: chronicle
+    runtime: docker
+
+    # Render's smallest paid machine. Its free one cannot hold a disk, so a store on it would not survive a restart.
+    plan: 0.5c-512mb
+
+    # Nothing updates by itself. A new version is deployed when you ask for it: Manual Deploy, Deploy latest commit.
+    autoDeployTrigger: 'off'
+
+    # The disk the store lives on. It survives restarts and deploys, and Render takes a snapshot of it every day.
+    # It is mounted where the container keeps its store (CHRONICLE_STORE_PATH in the Dockerfile). The size can be
+    # raised later on Render's own page, and never lowered.
+    disk:
+      name: chronicle-store
+      mountPath: /data
+      sizeGB: 2
+
+    envVars:
+      # The token that opens the store. Render makes a random one the first time, and never changes it after.
+      - key: CHRONICLE_TOKENS
+        generateValue: true

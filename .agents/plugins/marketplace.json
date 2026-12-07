@@ -1,0 +1,20 @@
+{
+  "name": "parsica-chronicle",
+  "interface": {
+    "displayName": "Parsica Chronicle"
+  },
+  "plugins": [
+    {
+      "name": "parsica-chronicle",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

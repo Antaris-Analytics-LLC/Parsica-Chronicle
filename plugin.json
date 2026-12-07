@@ -1,0 +1,29 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "parsica-chronicle",
+  "version": "1.0.0b1",
+  "description": "One shared journal and durable memory for every Codex and Claude Code session on this computer, kept in a local store only you can read. Ask your session to set up Chronicle, and it does the rest.",
+  "license": "Apache-2.0",
+  "keywords": [
+    "memory",
+    "journal",
+    "continuity",
+    "mcp",
+    "local-first"
+  ],
+  "extensions": {
+    "com.openai": {
+      "hooks": [],
+      "onboardingSkill": "./skills/setup/SKILL.md",
+      "interface": {
+        "displayName": "Parsica Chronicle",
+        "shortDescription": "One shared journal and memory for every session on this computer",
+        "longDescription": "Chronicle keeps one journal and one durable store on this computer, shared by every Codex and Claude Code session on it. Each new session opens with the journal, and a copy of each conversation is kept, which you can turn off. Ask your session to set up Chronicle: the setup skill installs it, starts its service on this computer alone, and connects Codex, and Claude Code too where it is installed.",
+        "category": "Productivity",
+        "defaultPrompt": [
+          "Set up Chronicle on this computer."
+        ]
+      }
+    }
+  }
+}

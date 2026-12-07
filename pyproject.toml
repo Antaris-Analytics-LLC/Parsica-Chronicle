@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "parsica-chronicle"
+version = "1.0.0b1"
+description = "Durable memory and a shared journal for AI coding and chat sessions (Claude Code, Claude, ChatGPT and Codex), served over MCP."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Antaris Analytics", email = "Parsica@antarisanalytics.ai" }]
+# The service itself needs its web server, and time zone data for the journal page. Each provider's SDK is an
+# extra, below: with the background work off, which is the default, no model is called and no SDK is used.
+dependencies = [
+    # 1.0.1 is the first Starlette that takes a request's path as it was sent, whatever its Host header holds.
+    "starlette>=1.0.1",
+    "uvicorn>=0.30",
+    # The IANA time zone data. Python uses the computer's own where there is some and falls back to this
+    # package where there is none: on Windows, which ships none, and in a pared-down container.
+    "tzdata",
+]
+
+[project.urls]
+Homepage = "https://github.com/Antaris-Analytics-LLC/Parsica-Chronicle"
+Repository = "https://github.com/Antaris-Analytics-LLC/Parsica-Chronicle"
+Issues = "https://github.com/Antaris-Analytics-LLC/Parsica-Chronicle/issues"
+
+[project.optional-dependencies]
+# Anthropic's SDK, for a service whose background work calls Anthropic's API, or Anthropic's models on Amazon
+# Bedrock with a Bedrock API key (CHRONICLE_PROVIDER=anthropic, bedrock or bedrock-mantle).
+anthropic = ["anthropic>=1.15,<2"]
+# OpenAI's SDK, for a service whose background work calls OpenAI's API or any other provider that speaks its
+# formats (CHRONICLE_PROVIDER=openai, azure, google, openrouter, groq, ollama or custom).
+openai = ["openai>=1.109.1,<4"]
+# The keyring package, for chronicle key: a key kept in the computer's own keychain.
+keychain = ["keyring>=25,<26"]
+# Anthropic's SDK and AWS's own library, for a service that signs in to Amazon Bedrock with AWS's own credentials
+# (an instance role, a profile, or AWS's variables) rather than a Bedrock API key. boto3's bounds are the
+# Anthropic SDK's own.
+bedrock = ["anthropic>=1.15,<2", "boto3>=1.28.57,<2"]
+test = ["httpx", "anthropic>=1.15,<2", "openai>=1.109.1,<4", "boto3>=1.28.57,<2"]
+
+[project.scripts]
+chronicle = "parsica_chronicle.__main__:main"
+parsica-chronicle = "parsica_chronicle.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/parsica_chronicle"]

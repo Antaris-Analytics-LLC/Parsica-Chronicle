@@ -1,0 +1,29 @@
+name: container
+
+# The container, built from the Dockerfile and run as a hosting service runs it: the store on a volume that outlives
+# the container, a copy asked for in its shell, a copy handed over the network, and a restore
+# (tools/container_check.py). On every push and pull request, on GitHub's own Linux machine. It publishes nothing: the
+# image is built on the runner and thrown away with it.
+
+on:
+  push:
+  pull_request:
+
+# The job only checks out and runs the check, so its token needs nothing but read access to the repository.
+permissions:
+  contents: read
+
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    # A run that hangs is ended here, so it cannot go on using minutes.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build the container and check it, start to finish
+        run: python tools/container_check.py

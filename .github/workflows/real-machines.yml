@@ -1,0 +1,52 @@
+name: real machines
+
+# Local mode on GitHub's own Mac and Windows machines: a real login entry, a real service, a real stop and remove
+# (tools/real_machine_check.py). The everyday tests run on Linux and stand in for the Mac's and Windows' own
+# parts; this is where those parts run for real.
+#
+# It starts only when a person starts it: Actions, "real machines", "Run workflow". It never runs by itself, on
+# a push or on a pull request. While this repository is private each run uses the account's Actions minutes, and
+# a Mac minute and a Windows minute count for more than a Linux one. It publishes nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      machines:
+        description: "Which machines to run on"
+        type: choice
+        default: "mac and windows"
+        options:
+          - "mac and windows"
+          - "mac"
+          - "windows"
+
+# The job only checks out and runs the check, so its token needs nothing but read access to the repository.
+permissions:
+  contents: read
+
+jobs:
+  local-mode:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.machines == 'mac' && '["macos-latest"]' || inputs.machines == 'windows' && '["windows-latest"]' || '["macos-latest", "windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    # A run that hangs is ended here, so it cannot go on using minutes.
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Chronicle, the basic install
+        run: python -m pip install -e .
+
+      - name: Local mode, start to finish
+        run: python tools/real_machine_check.py
+
+      - name: The service's own log, when a check failed
+        if: failure()
+        shell: bash
+        run: tail -n 80 "$HOME/.chronicle/local.log" || true

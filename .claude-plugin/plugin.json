@@ -1,0 +1,19 @@
+{
+  "name": "parsica-chronicle",
+  "version": "1.0.0b1",
+  "description": "One shared journal and durable memory for every Claude Code session on this computer, kept in a local store only you can read. Ask your session to set up Chronicle, and it does the rest.",
+  "author": {
+    "name": "Antaris Analytics"
+  },
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/Antaris-Analytics-LLC/Parsica-Chronicle",
+  "repository": "https://github.com/Antaris-Analytics-LLC/Parsica-Chronicle",
+  "keywords": [
+    "memory",
+    "journal",
+    "continuity",
+    "mcp",
+    "hooks",
+    "local-first"
+  ]
+}
