@@ -45,6 +45,7 @@ from typing import Any, Callable
 
 from . import autostart, backup, keychain, private, settings, signin
 from .config import ConfigError, load
+from .extras import program, program_words, quoted, typed
 # Where a store folder is, and its token's place and name, as a hook reads them too (place.py).
 from .place import (ADDRESS, DEFAULT_PORT, FOLDER, NO_HOME_STORE, TOKEN_FILE, TOKEN_NAME, NoHome, default_store,
                     token_name)
@@ -82,7 +83,7 @@ def prepare_folder(path: Path) -> list[str]:
     """Make the store folder when it is not there, and make sure only its owner can read it. Returns what a
     person should be told. On Windows a folder made here is made private as Python makes it (3.12.4 and later), and
     one there already keeps its place's protection: see the point on who can read the store, under "On your own
-    computer" in docs/local.md."""
+    computer" in docs/local-details.md."""
     notes: list[str] = []
     try:
         if not path.exists():
@@ -206,6 +207,19 @@ def _keychain(doing: Callable[[], Any]) -> Any:
         raise LocalError(str(exc)) from None
 
 
+def ready_keychain() -> None:
+    """Before a token is kept in this computer's keychain. Where this Chronicle lacks the keyring package, which
+    reaches the keychain, it is installed first, the way chronicle key installs it (commands.have_keyring). Then the
+    keychain itself is tried, so that what cannot work is said before anything is made or moved."""
+    from .commands import have_keyring          # commands asks this module who is there to ask, so not at the top
+
+    if not have_keyring():
+        raise LocalError("the token was not put in this computer's keychain: the keyring package, which reaches "
+                         "it, could not be installed. To keep the token in a file instead, run this again with "
+                         "--token-store file")
+    _keychain(keychain.ready)
+
+
 def read_token(store: Path) -> str | None:
     """The service's token, from the place setup recorded, or None when there is none yet."""
     return token_kept(store, chosen(store).get("token"))
@@ -229,7 +243,7 @@ def keep_token(store: Path, where: str, given: str | None = None) -> str:
     if where not in TOKEN_STORES:
         raise LocalError(f"the token can be kept in one of: {', '.join(TOKEN_STORES)}")
     if where == "keychain":
-        _keychain(keychain.ready)               # said before anything is moved, not after
+        ready_keychain()                        # said before anything is moved, not after
     before = chosen(store).get("token")
     token = read_token(store)
     changed = given is not None and token is not None and token != given
@@ -320,27 +334,21 @@ def service_command(store: Path) -> list[str]:
 
 
 def command_line(store: Path, *words: str) -> str:
-    """A chronicle command as a person types it: the store folder named when it is not the usual one, and every
-    word quoted for this computer's shell where it needs it, so a folder with spaces in its name stays whole."""
-    argv = ["chronicle", *words] + ([] if Path(store) == Path.home() / FOLDER else ["--store", str(store)])
-    if os.name == "nt":
-        return subprocess.list2cmdline(argv)
-    import shlex
-
-    return shlex.join(argv)
+    """A chronicle command as a person types it: the program by the bare word where this computer's PATH finds it
+    and by its full path where it does not (extras.program_words), the store folder named when it is not the usual
+    one, and every word quoted for this computer's shell where it needs it, so a folder with spaces in its name
+    stays whole."""
+    return typed([*program_words(), *words] + ([] if Path(store) == Path.home() / FOLDER else ["--store", str(store)]))
 
 
 def bridge_command(store: Path) -> str:
     """The command a client is given to start the bridge (bridge.py), written out so that it works whatever is
-    on the PATH: this Python, by its full path. The store folder is named only when it is not the usual one."""
+    on the PATH: this Python, by its full path. The store folder is named only when it is not the usual one. It is
+    the end of a line a person types, so each word is quoted as that line's shell needs it (extras.quoted)."""
     words = [sys.executable, "-m", "parsica_chronicle", "mcp"]
     if store != Path.home() / FOLDER:
         words += ["--store", str(store)]
-    if os.name == "nt":
-        return subprocess.list2cmdline(words)
-    import shlex
-
-    return shlex.join(words)
+    return quoted(words)
 
 
 def spawn(store: Path) -> subprocess.Popen:
@@ -389,7 +397,7 @@ def run(store: Path) -> int:
     prepare_folder(store)
     token = read_token(store)
     if token is None:
-        raise LocalError("this computer is not set up yet: run chronicle local setup")
+        raise LocalError(f"this computer is not set up yet: run {program()} local setup")
     port = port_of(store)
     if ask(port, token)[0] == "up":
         print(f"Chronicle is already running on this computer, at http://{ADDRESS}:{port}.")
@@ -497,13 +505,19 @@ def _answer(prompt: str) -> str | None:
         return None
 
 
+def token_store_known(given: str | None, before: Any) -> str | None:
+    """Where the token is kept, where that is known with nobody asked: what the command line names, else what was
+    chosen before. None where a person would be asked. Setup readies the keychain on this, before it asks, stops
+    or forgets anything (ready_keychain)."""
+    return given or (before if before in TOKEN_STORES else None)
+
+
 def _choose_token_store(given: str | None, before: str | None) -> str:
     """Where the token is kept: what the command line names; else what was chosen before; else what a person
     answers when one is there to ask; else the first choice."""
-    if given:
-        return given
-    if before in TOKEN_STORES:
-        return before
+    known = token_store_known(given, before)
+    if known:
+        return known
     if not someone_to_ask():
         return DEFAULT_TOKEN_STORE
     print("Where should Chronicle keep its token on this computer?")
@@ -533,7 +547,7 @@ def _choose_backups(given: str | None, before: str | None) -> str:
     print(f"  1. A copy a day; the {backup.DAYS_KEPT} newest are kept, and one a week for the {backup.WEEKS_KEPT} "
           "weeks before them (press Enter for this)")
     print("  2. A copy a day; every copy is kept")
-    print("  3. Only when you ask: chronicle backup")
+    print(f"  3. Only when you ask: {program()} backup")
     while True:
         answer = _answer("Your choice [1]: ")
         if answer is None:                      # no one answered after all: the first choice
@@ -579,8 +593,14 @@ def cmd_setup(args: argparse.Namespace) -> int:
     address = cloud_address(store)
     if address is not None and not is_removed(store):
         raise LocalError(f"this computer connects to Chronicle in the cloud, at {address}. One store folder is one or "
-                         "the other. To run Chronicle on this computer instead, first run chronicle cloud remove: it "
-                         "keeps everything here, and the Chronicle in the cloud is untouched.")
+                         f"the other. To run Chronicle on this computer instead, first run {program()} cloud remove: "
+                         "it keeps everything here, and the Chronicle in the cloud is untouched.")
+    if args.port is not None and not 1024 <= args.port <= 65535:        # said before anything is installed
+        raise LocalError("the port must be a number from 1024 to 65535")
+    # A token that goes in the keychain: what reaches it is installed and tried first, before anything here is
+    # forgotten, stopped or asked. A removed connection's own place for its token goes with it, so it does not count.
+    if token_store_known(args.token_store, None if address is not None else chosen(store).get("token")) == "keychain":
+        ready_keychain()
     if address is not None:                             # removed: this folder becomes a local service's
         forget_token(store)                             # the cloud's token stays in the cloud account
         _forget(store, "cloud")
@@ -597,8 +617,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
         running = False
     if not running and not port_is_free(port):
         raise LocalError(f"port {port} on this computer is in use by something else. Pick another with: "
-                         f"chronicle local setup --port NUMBER")
+                         f"{program()} local setup --port NUMBER")
     where = _choose_token_store(args.token_store, before.get("token"))
+    if where == "keychain":
+        ready_keychain()                                # the answer just given: said before the next question
     backups = _choose_backups(args.backups, before.get("backups"))
     token_note = keep_token(store, where)
     save_choices(store, port=port, backups=backups)
@@ -631,7 +653,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     _row("Token", token_note)
     _row("Address", f"http://{ADDRESS}:{port} (this computer only)")
     _row("Starts at login", login)
-    _row("Backups", backup.IN_WORDS[backups])
+    _row("Backups", backup.policy_in_words(backups))
     _row("Running", "yes" if up else f"no; its log is {store / LOG_FILE}")
     if not up and last_log_line(store):
         _row("", f"The log ends: {last_log_line(store)}")
@@ -639,7 +661,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         print(note)
     if login.startswith("no"):
         print("Without a login entry the service starts when you ask, and when a tool connected to it needs it: "
-              "chronicle local start.")
+              f"{program()} local start.")
     print("\nNext, connect a tool to it. For Claude Code:")
     print(f"  claude mcp add --scope user chronicle -- {bridge_command(store)}")
     print("Chronicle's docs/connect.md has the hooks, and Codex, under \"Connect Claude Code and Codex\".")
@@ -648,10 +670,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 def cmd_start(args: argparse.Namespace) -> int:
     store = store_folder(args)
-    _no_cloud_here(store, "To see how it is: chronicle cloud status")
+    _no_cloud_here(store, f"To see how it is: {program()} cloud status")
     token = read_token(store) if store.is_dir() else None
     if token is None:
-        raise LocalError("this computer is not set up yet: run chronicle local setup")
+        raise LocalError(f"this computer is not set up yet: run {program()} local setup")
     port = port_of(store)
     found = ask(port, token)[0]
     if found == "up":
@@ -659,7 +681,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         return 0
     if found == "other":
         raise LocalError(f"something else answers on port {port} of this computer. Pick another port with: "
-                         "chronicle local setup --port NUMBER")
+                         f"{program()} local setup --port NUMBER")
     if not _bring_up(store, _login_entry()):
         said = last_log_line(store)
         raise LocalError(f"the service was started and did not answer within {START_SECONDS:.0f} seconds. "
@@ -687,7 +709,7 @@ def cmd_stop(args: argparse.Namespace) -> int:
     if _stop(store):
         entry = _login_entry()
         again = "at your next login, or with" if entry is not None and entry.installed() else "with"
-        print(f"Chronicle has stopped. It starts again {again}: chronicle local start.")
+        print(f"Chronicle has stopped. It starts again {again}: {program()} local start.")
     else:
         print("Chronicle was not running.")
     return 0
@@ -695,10 +717,11 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
 def cmd_status(args: argparse.Namespace) -> int:
     store = store_folder(args)
-    _no_cloud_here(store, "To see how it is: chronicle cloud status")
+    _no_cloud_here(store, f"To see how it is: {program()} cloud status")
     token = read_token(store) if store.is_dir() else None
     if token is None:
-        print(f"Chronicle is not set up on this computer (store folder: {store}). To set it up: chronicle local setup")
+        print(f"Chronicle is not set up on this computer (store folder: {store}). To set it up: "
+              f"{program()} local setup")
         return 1
     saved = chosen(store)
     port = port_of(store)
@@ -724,7 +747,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         _row("Holds", _holds(counts))
         _row("Conversation copies", "on" if health.get("conversation_copies", True) else "off")
         browsers = (health.get("sign_ins") or {}).get("browsers", 0)
-        _row("Browsers signed in", f"{browsers} (chronicle local stop signs them out)" if browsers else "none")
+        _row("Browsers signed in", f"{browsers} ({program()} local stop signs them out)" if browsers else "none")
         worker = health.get("worker") or {}
         _row("Background work", str(worker.get("state", "off"))
              + (f": {worker['reason']}" if worker.get("reason") and worker.get("provider") != "none" else ""))
@@ -733,7 +756,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_remove(args: argparse.Namespace) -> int:
     store = store_folder(args)
-    _no_cloud_here(store, "To switch it off on this computer: chronicle cloud remove")
+    _no_cloud_here(store, f"To switch it off on this computer: {program()} cloud remove")
     token = read_token(store) if store.is_dir() else None
     if token is not None:
         # The mark first: from here on no hook and no tool starts the service again, whatever is still connected.
@@ -749,10 +772,10 @@ def cmd_remove(args: argparse.Namespace) -> int:
     print("The login entry was removed." if removed else "There was no login entry to remove.")
     print("The service was stopped." if was_up else "The service was not running.")
     if token is not None:
-        print("Chronicle is switched off on this computer until it is set up again (chronicle local setup): its "
+        print(f"Chronicle is switched off on this computer until it is set up again ({program()} local setup): its "
               "hooks and tools do nothing and never start it, even where they are still connected. The mark that "
-              "says so is in the store folder's settings. chronicle local start and chronicle local open still run "
-              "it, to look at the journal.")
+              f"says so is in the store folder's settings. {program()} local start and {program()} local open still "
+              "run it, to look at the journal.")
     if store.is_dir():
         print(f"Your store was not touched: {store} still holds the journal, the records, the token and the "
               "settings. Chronicle never deletes a store.")
@@ -865,17 +888,17 @@ def cmd_open(args: argparse.Namespace) -> int:
     _no_cloud_here(store, f"Its journal is at {address}/journal.md: any name, and the token as the password.")
     token = read_token(store) if store.is_dir() else None
     if token is None:
-        raise LocalError("this computer is not set up yet: run chronicle local setup")
+        raise LocalError(f"this computer is not set up yet: run {program()} local setup")
     port = port_of(store)
     if ask(port, token)[0] == "other":
-        raise LocalError(f"something else answers on port {port} of this computer. Run: chronicle local status")
+        raise LocalError(f"something else answers on port {port} of this computer. Run: {program()} local status")
     if not _bring_up(store, _login_entry()):
         raise LocalError(f"the service is not running and did not start. Its log is {store / LOG_FILE}")
     found, made = ask(port, token, f"/local/sign-in?page={args.page}", post=True)
     path = made.get("path") if found == "up" else None
     if not isinstance(path, str) or not path.startswith("/local/enter?code="):
         raise LocalError("the running service made no sign-in link. It was most likely started by an older "
-                         "Chronicle than this one. Run chronicle local stop, then chronicle local start, and try "
+                         f"Chronicle than this one. Run {program()} local stop, then {program()} local start, and try "
                          "again")
     link = f"http://{ADDRESS}:{port}{path}"
     what = {"journal": "the journal", "board": "the board", "front": "the board"}.get(args.page, "the store pages")
@@ -897,7 +920,7 @@ def cmd_open(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     store = store_folder(args)
-    _no_cloud_here(store, "To see how it is: chronicle cloud status")
+    _no_cloud_here(store, f"To see how it is: {program()} cloud status")
     try:
         return run(store)
     except ConfigError as exc:

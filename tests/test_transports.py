@@ -16,7 +16,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from parsica_chronicle import enrich, mirror
+from parsica_chronicle import enrich, extras, mirror
 from parsica_chronicle.__main__ import main
 from parsica_chronicle.config import ApiKey, ConfigError
 from parsica_chronicle.llm import (AnthropicTransport, CallError, KeyRing, ModelChain, OpenAITransport,
@@ -181,8 +181,9 @@ class SettingsTests(unittest.TestCase):
         self.assertIsNone(sdk_missing("none"))
         self.assertIsNone(sdk_missing("anthropic"))
         with mock.patch("importlib.util.find_spec", return_value=None):
-            self.assertEqual(sdk_missing("openai"),
-                             'the openai package is not installed (pip install "parsica-chronicle[openai]")')
+            self.assertEqual(sdk_missing("openai"), extras.not_installed("openai"))
+            self.assertIn("the openai package is not installed (it comes with Chronicle's openai extra",
+                          sdk_missing("openai"))
 
 
 class WorkerStartTests(unittest.TestCase):

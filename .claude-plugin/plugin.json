@@ -1,6 +1,6 @@
 {
   "name": "parsica-chronicle",
-  "version": "1.0.0b1",
+  "version": "1.0.0b2",
   "description": "One shared journal and durable memory for every Claude Code session on this computer, kept in a local store only you can read. Ask your session to set up Chronicle, and it does the rest.",
   "author": {
     "name": "Antaris Analytics"

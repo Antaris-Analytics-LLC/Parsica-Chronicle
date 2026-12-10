@@ -8,7 +8,7 @@ from parsica_chronicle.tools import INSTRUCTIONS, TOOL_SPECS
 from helpers import as_surface, call, fail, make_ctx, ok, open_session, record_id, strip_trailer
 
 ANCHOR = "CLAIM: event-bound checkpoints beat a turn count on Chat => OUTCOME: open"
-README = Path(__file__).resolve().parent.parent / "README.md"
+README = Path(__file__).resolve().parent.parent / "docs" / "features-details.md"
 
 
 class ToolSpecTests(unittest.TestCase):

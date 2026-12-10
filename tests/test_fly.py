@@ -7,6 +7,7 @@ and the home and store folders are temporary folders.
 """
 
 import argparse
+import ast
 import io
 import os
 import re
@@ -19,7 +20,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from parsica_chronicle import cloud, fly, keychain, local, remote
+from parsica_chronicle import cloud, extras, fly, keychain, local, remote
 from parsica_chronicle.__main__ import main
 
 from helpers import MemoryKeychain, owner_only
@@ -119,7 +120,7 @@ class FlyCase(unittest.TestCase):
         return status, out.getvalue(), err.getvalue()
 
     def first(self, *extra):
-        self.answers += [self.APP, "fra"]
+        self.answers += ["y", self.APP, "fra"]              # yes, make a new one; its name; its region
         return self.setup(*extra)
 
     def token(self):
@@ -171,8 +172,42 @@ class FirstSetupTests(FlyCase):
         self.assertNotIn(token, out)
         self.assertFalse((self.store / "local-token").exists())
 
+    def test_the_keychain_installs_what_reaches_it_before_anything_is_made(self):
+        """--token-store keychain on a Chronicle that lacks the keyring package: it is installed first, the way
+        chronicle key installs it, and only then is anything made at Fly.io. Nothing here installs anything."""
+        chain, asked, ran_before = MemoryKeychain(), [], []
+
+        def pip(argv, timeout):
+            asked.append(argv[argv.index("--no-input") + 1:])
+            ran_before.append(list(self.fly.ran))
+            sys.modules["keyring"] = chain                      # an install that works leaves a keyring to import
+            return 0, "Successfully installed\n"
+
+        with mock.patch.object(keychain, "BACKEND", None), mock.patch.dict("sys.modules", {"keyring": None}), \
+                mock.patch.object(extras, "PIP", pip), \
+                mock.patch.object(extras, "missing", lambda extra: ["keyring>=25,<26"] if extra == "keychain" else []):
+            code, out, err = self.first("--token-store", "keychain")
+            self.assertEqual((code, err), (0, ""), out)
+            self.assertEqual((asked, ran_before), ([["keyring>=25,<26"]], [[]]))       # before fly ran at all
+            self.assertIn("Installing what reaches this computer's keychain: keyring>=25,<26", out)
+            self.assertEqual(list(chain.saved), [(keychain.SERVICE, local.token_name(self.store))])
+        self.assertFalse((self.store / "local-token").exists())
+
+    def test_a_keyring_that_cannot_be_installed_stops_it_before_anything_is_made(self):
+        self.answers += ["y", self.APP, "fra"]
+        with mock.patch.object(keychain, "BACKEND", None), mock.patch.dict("sys.modules", {"keyring": None}), \
+                mock.patch.object(extras, "PIP", lambda argv, timeout: (1, "ERROR: no network\n")), \
+                mock.patch.object(extras, "missing", lambda extra: ["keyring>=25,<26"] if extra == "keychain" else []):
+            code, _out, err = self.setup("--token-store", "keychain")
+        self.assertEqual(code, 2)
+        self.assertIn("the token was not put in this computer's keychain: the keyring package, which reaches it, "
+                      "could not be installed. To keep the token in a file instead, run this again with "
+                      "--token-store file", err)
+        self.assertEqual(self.fly.ran, [])
+        self.assertIsNone(self.made())
+
     def test_a_keychain_that_cannot_be_used_stops_it_before_anything_is_made(self):
-        self.answers += [self.APP, "fra"]
+        self.answers += ["y", self.APP, "fra"]
         with mock.patch.object(keychain, "ready", side_effect=keychain.KeychainError(
                 "this computer has no keychain the keyring package can reach")):
             code, _out, err = self.setup("--token-store", "keychain")
@@ -248,6 +283,7 @@ class FirstSetupTests(FlyCase):
 
     def test_a_sign_in_that_fails_makes_nothing(self):
         self.fly.signed_in, self.fly.failing = False, {"login"}
+        self.answers += ["y"]
         code, _out, err = self.setup()
         self.assertEqual(code, 2)
         self.assertIn("not signed in to Fly.io, so nothing was made", err)
@@ -256,6 +292,7 @@ class FirstSetupTests(FlyCase):
 
     def test_without_fly_it_says_how_to_install_it_and_runs_nothing(self):
         self.found = None
+        self.answers += ["y", "y"]                              # a new one, said on each of the two runs below
         code, _out, err = self.setup()
         self.assertEqual(code, 2)
         self.assertIn("Fly.io's own tool, fly, is not on this computer: not on the PATH, nor in %s, where Fly.io's "
@@ -278,16 +315,48 @@ class FirstSetupTests(FlyCase):
     def test_the_code_folder_has_to_be_a_copy_of_chronicles_code(self):
         empty = Path(tempfile.mkdtemp(prefix="chronicle-not-code-"))
         self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
-        for code, said in ((False, "name its folder with --code"), (empty, "is not a copy of Chronicle's code: it has "
-                                                                         "no Dockerfile and no fly.toml")):
-            with self.subTest(code=code):
-                status, _out, err = self.setup(code=code)
+        self.answers += ["y"]
+        status, _out, err = self.setup(code=empty)
+        self.assertEqual(status, 2)
+        self.assertIn("is not a copy of Chronicle's code: it has no Dockerfile and no fly.toml", err)
+        self.assertEqual(self.fly.ran, [])
+
+    def test_with_no_code_named_it_builds_from_the_copy_chronicle_was_installed_from_and_says_which(self):
+        """A run by hand with no --code stopped and asked for one, though pip had recorded the copy this Chronicle
+        was installed from. Now that copy is used, and the folder is said, since it is what goes to Fly.io."""
+        self.answers += ["y", self.APP, "fra"]              # yes, make a new one; its name; its region
+        with mock.patch.object(extras, "code_folder", return_value=(ROOT, False)):
+            code, out, err = self.setup(code=False)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"No --code was given, so Fly.io builds from the copy this Chronicle was installed from: {ROOT}. "
+                      "To build from another copy, name its folder with --code.\n", out)
+        [deploy] = [words for words in self.fly.ran if words[0] == "deploy"]
+        self.assertEqual((deploy[1], deploy[deploy.index("--dockerfile") + 1]),     # built from that folder
+                         (str(ROOT), str(ROOT / "Dockerfile")))
+
+    def test_with_no_code_named_and_no_copy_recorded_it_asks_for_one(self):
+        empty = Path(tempfile.mkdtemp(prefix="chronicle-not-code-"))
+        self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
+        for recorded, said in (((None, False), "and none is recorded for it, or the copy has gone. Name a copy's "
+                                               "folder with --code."),
+                               ((empty, False), "is not a copy of Chronicle's code: it has no Dockerfile and no "
+                                                "fly.toml")):
+            with self.subTest(recorded=recorded), mock.patch.object(extras, "code_folder", return_value=recorded):
+                self.answers += ["y"]
+                status, _out, err = self.setup(code=False)
                 self.assertEqual(status, 2)
                 self.assertIn(said, err)
         self.assertEqual(self.fly.ran, [])
 
+    def test_the_line_to_run_again_names_the_copy_that_was_used(self):
+        self.terminal = False
+        with mock.patch.object(extras, "code_folder", return_value=(ROOT, False)):
+            code, _out, err = self.setup(code=False)
+        self.assertEqual(code, 2)
+        self.assertIn(local.command_line(self.store, "cloud", "setup", "--host", "fly", "--code", str(ROOT)), err)
+
     def test_a_name_and_a_region_are_asked_again_until_they_read_right(self):
-        self.answers += ["Not_A_Name", "", "", "europe", "fra"]          # the region has no default: asked again
+        self.answers += ["y", "Not_A_Name", "", "", "europe", "fra"]     # the region has no default: asked again
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(main(["cloud", "setup", "--host", "fly", "--code", str(ROOT), "--token-store", "file",
@@ -299,24 +368,159 @@ class FirstSetupTests(FlyCase):
         self.assertEqual(self.made()["region"], "fra")
 
     def test_the_host_is_asked_when_nothing_runs_yet(self):
-        self.answers += ["n", "2", self.APP, "fra"]
+        self.answers += ["n", "", "y", self.APP, "fra"]         # Enter at the menu takes its first choice, Fly.io
         code, out, _err = self.setup(host=False)
         self.assertEqual(code, 0, out)
         self.assertIn("Where should it run?", out)
         self.assertEqual(self.fly.steps()[1], "apps create")
 
-    def test_render_asked_for_is_taken_without_asking_where(self):
-        """--host render where nothing runs yet: Render's steps, then its address, and where it should run is never
-        asked, nor fly run (remote.cmd_setup takes args.host before _which_host)."""
-        self.answers += ["n", "https://chronicle-abcd.onrender.com"]
+    def test_the_line_for_fly_asks_neither_whether_it_runs_nor_where(self):
+        """The line the setup tool hands over when the person named Fly.io carries --host fly. The two questions the
+        bare line opens with are never asked then: only Fly.io's own, whether to make a new one, then the name and
+        the region."""
+        asked, answers = [], ["y", self.APP, "fra"]
+
+        def typed(prompt):
+            asked.append(prompt)
+            return answers.pop(0)
+
+        with mock.patch.object(local, "_answer", typed):
+            code, out, err = self.setup()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual([prompt.split(",")[0].split(":")[0] for prompt in asked],
+                         ["Make a new one? [y/N]", "A name for it", "Its region"])
+        for question in ("Is your Chronicle already running?", "Where should it run?"):
+            with self.subTest(question=question):
+                self.assertNotIn(question, out + "".join(asked))
+
+    def test_the_bare_line_asks_both_before_fly_ios_own(self):
+        """With no --host, as a person runs it by hand: whether it runs already, then where it should run, and then,
+        for Fly.io, whether to make a new one."""
+        asked, answers = [], ["n", "1", "y", self.APP, "fra"]
+
+        def typed(prompt):
+            asked.append(prompt)
+            return answers.pop(0)
+
+        with mock.patch.object(local, "_answer", typed):
+            code, out, _err = self.setup(host=False)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(asked[:3], ["Is your Chronicle already running? [y/N]: ", "Your choice [1]: ",
+                                     "Make a new one? [y/N]: "])
+        self.assertEqual(len(asked), 5)
+
+    def test_a_new_chronicle_is_asked_for_before_anything_else(self):
+        """The line for Fly.io never asks whether a Chronicle already runs, and a second one is the person's money.
+        So its first question of all says what is about to be made and how to connect to one that already runs
+        instead. Enter is no, and so is an input that ends: nothing is made, run, or kept."""
+        instead = local.command_line(self.store, "cloud", "setup", "--address", "https://NAME.fly.dev",
+                                     "--token-store", "file")
+        for answer in ("", "n", "no", None):
+            with self.subTest(answer=answer):
+                self.answers += [answer]
+                code, out, err = self.setup()
+                self.assertEqual(code, 2, out)
+                self.assertIn("This is about to make a new Chronicle at Fly.io: a paid machine, with a volume for its "
+                              "store, on your Fly.io account.\n", out)
+                self.assertIn("If your Chronicle already runs at Fly.io, made from another computer, do not make "
+                              "another. Connect this computer to it instead, with its own name in place of NAME:\n"
+                              f"  {instead}\n", out)
+                self.assertIn(f"no new Chronicle was made. To connect this computer to one that already runs: {instead}",
+                              err)
+                self.assertEqual((self.fly.ran, self.answers), ([], []))
+                self.assertEqual((self.made(), local.chosen(self.store).get("token")), (None, None))
+        self.assertNotIn("--host", instead)                     # the line for one that runs is not Fly.io's road
+
+    def test_the_line_for_one_that_runs_keeps_the_place_for_the_token(self):
+        self.answers += [""]
+        code, _out, err = self.setup("--token-store", "keychain")
+        instead = local.command_line(self.store, "cloud", "setup", "--address", "https://NAME.fly.dev",
+                                     "--token-store", "keychain")
+        self.assertEqual(code, 2)
+        self.assertIn(f"To connect this computer to one that already runs: {instead}", err)
+
+    def test_a_run_taken_up_again_is_not_asked_whether_to_make_a_new_one(self):
+        """This folder's app is made: the run carries on with it, and makes no other."""
+        self.fly.failing = {"volumes"}
+        self.assertEqual(self.first()[0], 2)
+        self.fly.failing = set()
+        self.answers += ["fra"]                                 # the region alone
+        code, out, err = self.setup()
+        self.assertEqual((code, err, self.answers), (0, "", []), out)
+        self.assertNotIn("Make a new one?", out)
+        self.assertNotIn(fly.NEW_ONE, out)
+
+    def test_enter_at_every_question_makes_nothing(self):
+        """Fly.io's road is the one that makes something in a paid account, and Enter at the menu now leads to it.
+        Enter at the next question, whether to make a new one, is no: nothing is made, asked for or signed in to."""
+        self.answers += ["", "", ""]                            # not running; Fly.io; a new one? no
+        code, out, err = self.setup(host=False)
+        self.assertEqual(code, 2, out)
+        self.assertIn("no new Chronicle was made", err)
+        self.assertEqual(self.fly.ran, [])
+        self.assertIsNone(self.made())
+
+    def test_after_a_yes_enter_at_every_question_still_makes_nothing(self):
+        """A name is offered, and a region never is: it has to be typed."""
+        self.answers += ["y", "", "", "", None]                 # a new one; the name offered; no region
+        code, out, err = self.setup()
+        self.assertEqual(code, 2, out)
+        self.assertIn("A region is three letters, such as iad or fra.", out)
+        self.assertIn("no region was given, so nothing was made", err)
+        self.assertEqual(self.fly.steps(), ["auth whoami"])
+        self.assertIsNone(self.made())
+
+    def test_an_input_that_ends_at_the_menu_never_reaches_fly(self):
+        self.answers += ["", None]                              # not running; then the input ends at the menu
+        code, out, err = self.setup(host=False)
+        self.assertEqual(code, 2, out)
+        self.assertIn("no choice was made, so nothing was made", err)
+        self.assertEqual(self.fly.ran, [])                      # not even asked whether it is signed in
+        self.assertIsNone(self.made())
+
+    def render(self, *answers):
+        """The line for Render, typed at with *answers*; nothing answers at the address it is given."""
+        asked = []
+
+        def typed(prompt):
+            asked.append(prompt)
+            return self.type(prompt)
+
+        self.answers += answers
         with mock.patch.object(remote, "release_repository", lambda: None), \
+                mock.patch.object(local, "_answer", typed), \
                 mock.patch.object(remote, "request", side_effect=remote.Unreachable("no answer")):
             code, out, err = self.setup("--host", "render", host=False, code=False)
-        self.assertEqual(code, 2, out)
-        self.assertNotIn("Where should it run?", out)
-        self.assertIn("To make one at Render", out)
-        self.assertIn("nothing answers at https://chronicle-abcd.onrender.com", err)
         self.assertEqual((self.fly.ran, self.answers), ([], []))
+        return code, out, err, asked
+
+    def test_the_line_for_render_asks_for_the_address_at_once(self):
+        """--host render: the person said where it runs, so neither whether it runs already nor where is asked. The
+        address is, at once, and one typed there is taken with Render's steps never shown."""
+        code, out, err, asked = self.render("https://chronicle-abcd.onrender.com")
+        self.assertEqual(code, 2, out)
+        self.assertEqual(asked, ["The service's web address (press Enter if it is not made yet): "])
+        for never in ("Is your Chronicle already running?", "Where should it run?", "To make one at Render"):
+            with self.subTest(never=never):
+                self.assertNotIn(never, out)
+        self.assertIn("nothing answers at https://chronicle-abcd.onrender.com", err)
+
+    def test_enter_at_renders_address_says_it_is_not_made_yet(self):
+        """Enter alone gives Render's steps, once, and the address is asked for again; Enter after that is no
+        address, and it is asked for until one is typed."""
+        code, out, err, asked = self.render("", "", "https://chronicle-abcd.onrender.com")
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out.count("To make one at Render"), 1)
+        self.assertIn("Come back here when the service's page says Live.", out)
+        self.assertEqual(asked, ["The service's web address (press Enter if it is not made yet): ",
+                                 "The service's web address: ", "The service's web address: "])
+        self.assertIn("Give its address, such as https://chronicle-abcd.onrender.com", out)
+        self.assertIn("nothing answers at https://chronicle-abcd.onrender.com", err)
+
+    def test_an_input_that_ends_at_renders_address_changes_nothing(self):
+        code, _out, err, _asked = self.render(None)
+        self.assertEqual(code, 2)
+        self.assertIn("no address was given, so nothing was changed", err)
 
     def test_an_address_that_does_not_answer_is_said_with_where_to_look(self):
         self.health = (503, {})
@@ -347,7 +551,7 @@ class FirstSetupTests(FlyCase):
 
 class AgainTests(FlyCase):
     def test_a_region_fly_refuses_is_not_kept_and_the_next_run_asks_for_one_again(self):
-        self.answers += [self.APP, "fre"]                      # a slip for fra: Fly.io has no fre
+        self.answers += ["y", self.APP, "fre"]                 # a slip for fra: Fly.io has no fre
         code, _out, err = self.setup()
         self.assertEqual(code, 2)
         self.assertIn(f"Fly.io did not make the volume in fre: what fly said is above. The app {self.APP} is made, "
@@ -385,7 +589,7 @@ class AgainTests(FlyCase):
                 raise KeyboardInterrupt                        # Ctrl-C while fly makes the volume
             return FakeFly.__call__(self.fly, argv, given)
 
-        self.answers += [self.APP, "fra"]
+        self.answers += ["y", self.APP, "fra"]
         with mock.patch.object(fly, "RUN", stopped), self.assertRaises(KeyboardInterrupt):
             self.setup()
         self.assertEqual(self.made(), {"app": self.APP, "done": ["app"]})
@@ -501,6 +705,50 @@ class AgainTests(FlyCase):
         self.assertNotEqual(self.token(), token)
         self.assertEqual(self.fly.given[1], f"CHRONICLE_TOKENS={self.token()}\n")
 
+    def test_a_new_token_says_first_that_every_connectors_key_ends_with_the_old_one(self):
+        code, out, _err = self.first()
+        self.assertEqual(code, 0)
+        self.assertNotIn(fly.NEW_TOKEN_ENDS_KEYS, out)              # a first token ends nothing
+        self.fly.forget()
+        code, out, _err = self.setup("--new-token")
+        self.assertEqual(code, 0)
+        self.assertEqual(fly.NEW_TOKEN_ENDS_KEYS,
+                         "This changes the token. Every key that ChatGPT or Claude holds ends when the service takes "
+                         "it, and each asks to connect again, with the new token.")
+        self.assertEqual(out.count(fly.NEW_TOKEN_ENDS_KEYS), 1)
+        handed = self.fly.steps().index("secrets import")
+        self.assertIn(fly.NEW_TOKEN_ENDS_KEYS, self.fly.printed[handed])            # before fly is given the new one
+
+    def test_a_chronicle_that_is_deployed_is_never_given_a_copy_nobody_named(self):
+        """With no --code, a new Chronicle is built from the copy this one was installed from. One that is deployed
+        already is not: a deploy there replaces the code that runs, so --new-token still needs the copy named, and
+        says so before a token is made or anything is changed at Fly.io."""
+        self.first()
+        token = self.token()
+        self.fly.forget()
+        with mock.patch.object(extras, "code_folder", return_value=(ROOT, False)) as recorded:
+            code, out, err = self.setup("--new-token", code=False)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("This Chronicle is already deployed, and a deploy puts the copy it is given in the place of the "
+                      "code that runs there, so the copy is not chosen for you: name its folder with --code", err)
+        self.assertEqual((self.fly.ran, self.token(), recorded.call_count), ([], token, 0))
+        self.assertIn("deployed", self.made()["done"])
+
+    def test_a_first_setup_that_stopped_is_taken_up_again_with_no_code_named(self):
+        self.fly.failing = {"deploy"}
+        with mock.patch.object(extras, "code_folder", return_value=(ROOT, False)):
+            self.answers += ["y", self.APP, "fra"]
+            code, _out, err = self.setup(code=False)
+            self.assertEqual(code, 2)
+            self.assertIn(f"run this again to try once more: "
+                          f"{local.command_line(self.store, 'cloud', 'setup', '--host', 'fly', '--code', str(ROOT))}", err)
+            self.fly.failing = set()
+            self.fly.forget()
+            code, out, err = self.setup(code=False)             # typed again as it was, with no --code
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"Fly.io builds from the copy this Chronicle was installed from: {ROOT}.", out)
+        self.assertEqual(self.fly.steps(), ["auth whoami", "deploy " + str(ROOT)])
+
     def test_a_token_this_computer_lost_is_said_with_the_way_to_a_new_one(self):
         self.first()
         local.forget_token(self.store)
@@ -544,10 +792,11 @@ class TokenPlaceTests(FlyCase):
         def no_region():
             self.fly.regions = set()                           # Fly.io refuses the region typed
 
-        for stop, first, second in ((no_fly, ["2"], [self.APP, "fra"]), (no_sign_in, ["2"], [self.APP, "fra"]),
-                                    (no_app, ["2", self.APP, "fra"], [self.APP, "fra"]),
-                                    (no_volume, ["2", self.APP, "fra"], ["fra"]),
-                                    (no_region, ["2", self.APP, "fre"], ["fra"])):
+        new = ["y", self.APP, "fra"]                           # no app made yet: a new one is asked for again
+        for stop, first, second in ((no_fly, ["y", "2"], new), (no_sign_in, ["y", "2"], new),
+                                    (no_app, ["y", "2", self.APP, "fra"], new),
+                                    (no_volume, ["y", "2", self.APP, "fra"], ["fra"]),
+                                    (no_region, ["y", "2", self.APP, "fre"], ["fra"])):
             with self.subTest(stop=stop.__name__), mock.patch.object(keychain, "BACKEND", MemoryKeychain()) as kept:
                 shutil.rmtree(self.store, ignore_errors=True)
                 self.fly, self.found = FakeFly(), "/usr/local/bin/fly"
@@ -572,7 +821,7 @@ class TokenPlaceTests(FlyCase):
 
     def test_the_file_chosen_by_enter_is_kept_as_soon_too(self):
         self.fly.failing = {"volumes"}
-        self.answers += ["", self.APP, "fra"]
+        self.answers += ["y", "", self.APP, "fra"]
         code, out, _err = self.asked()
         self.assertEqual((code, out.count(self.ASKED), self.place()), (2, 1, "file"))
         self.assertFalse((self.store / "local-token").exists())                # the place, and no token yet
@@ -586,7 +835,7 @@ class TokenPlaceTests(FlyCase):
     def test_a_place_named_on_the_command_line_is_kept_for_a_run_again_without_it(self):
         """Each "Run this again" line names no --token-store, so the place named on the first line is kept for it."""
         self.fly.failing = {"volumes"}
-        self.answers += [self.APP, "fra"]
+        self.answers += ["y", self.APP, "fra"]
         with mock.patch.object(keychain, "BACKEND", MemoryKeychain()) as kept:
             code, out, err = self.asked("--token-store", "keychain")
             self.assertEqual((code, out.count(self.ASKED), self.place()), (2, 0, "keychain"))
@@ -597,14 +846,20 @@ class TokenPlaceTests(FlyCase):
             self.assertEqual((code, err, self.answers, out.count(self.ASKED)), (0, "", [], 0), out)
             self.assertEqual(list(kept.saved.values()), [self.token()])
 
+    def test_a_new_one_is_asked_for_before_the_place_for_the_token(self):
+        self.answers += [""]                                    # Enter: no new one
+        code, out, err = self.asked()
+        self.assertEqual((code, out.count(self.ASKED), self.place()), (2, 0, None))
+        self.assertIn("no new Chronicle was made", err)
+
     def test_a_keychain_that_cannot_be_used_is_not_kept_as_the_place(self):
-        self.answers += ["2"]
+        self.answers += ["y", "2"]
         with mock.patch.object(keychain, "ready", side_effect=keychain.KeychainError(
                 "this computer has no keychain the keyring package can reach")):
             code, out, err = self.asked()
         self.assertEqual((code, out.count(self.ASKED), self.place()), (2, 1, None))
         self.assertIn("this computer has no keychain the keyring package can reach", err)
-        self.answers += ["1", self.APP, "fra"]                 # asked again, so the file can be chosen
+        self.answers += ["y", "1", self.APP, "fra"]            # asked again, so the file can be chosen
         code, out, err = self.asked()
         self.assertEqual((code, err, self.answers, out.count(self.ASKED), self.place()), (0, "", [], 1, "file"), out)
 
@@ -613,7 +868,7 @@ class TokenPlaceTests(FlyCase):
         code, out, _err = self.asked()
         self.assertEqual((code, out.count(self.ASKED), self.place()), (2, 0, None))
         self.terminal = True
-        self.answers += ["2", self.APP, "fra"]                 # so a person at a terminal is asked
+        self.answers += ["y", "2", self.APP, "fra"]            # so a person at a terminal is asked
         with mock.patch.object(keychain, "BACKEND", MemoryKeychain()):
             code, out, err = self.asked()
             self.assertEqual((code, err, out.count(self.ASKED), self.place()), (0, "", 1, "keychain"), out)
@@ -766,12 +1021,31 @@ class FindTests(unittest.TestCase):
         self.assertEqual(fly.fly_folders(), [self.installed])
 
 
-class RoadTests(unittest.TestCase):
-    """Which road chronicle cloud setup takes: Render's, or Fly.io's (remote._on_fly, remote._which_host)."""
+class InstallLineTests(unittest.TestCase):
+    """The line that installs fly, as Fly.io's documentation gives it for each system (fly.install_line): Homebrew's
+    on a Mac that has Homebrew, the install script on one that has not."""
 
-    def test_where_it_runs_is_render_on_enter_and_fly_on_2(self):
-        for typed, road in (([""], "render"), (["1"], "render"), (["render"], "render"), ([None], "render"),
-                            (["2"], "fly"), (["fly"], "fly"), (["fly.io"], "fly"), (["3", "2"], "fly")):
+    def line(self, platform, brew):
+        with mock.patch.object(fly.sys, "platform", platform), \
+                mock.patch.object(fly.shutil, "which", lambda name, **_: "/opt/homebrew/bin/brew" if brew else None):
+            return fly.install_line()
+
+    def test_each_system_gets_the_line_fly_ios_documentation_gives_it(self):
+        script = "curl -L https://fly.io/install.sh | sh"
+        windows = 'powershell -Command "iwr https://fly.io/install.ps1 -useb | iex"'
+        for platform, brew, line in (("darwin", True, "brew install flyctl"), ("darwin", False, script),
+                                     ("linux", True, script), ("linux", False, script),
+                                     ("win32", False, windows), ("freebsd14", False, script)):
+            with self.subTest(platform=platform, brew=brew):
+                self.assertEqual(self.line(platform, brew), line)
+
+
+class RoadTests(unittest.TestCase):
+    """Which road chronicle cloud setup takes: Fly.io's, or Render's (remote._on_fly, remote._which_host)."""
+
+    def test_where_it_runs_is_fly_on_enter_and_render_on_2(self):
+        for typed, road in (([""], "fly"), (["1"], "fly"), (["fly"], "fly"), (["fly.io"], "fly"),
+                            (["2"], "render"), (["render"], "render"), (["3", "2"], "render")):
             with self.subTest(typed=typed), mock.patch.object(local, "_answer", side_effect=typed), \
                     redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(remote._which_host(), road)
@@ -779,6 +1053,28 @@ class RoadTests(unittest.TestCase):
         with mock.patch.object(local, "_answer", side_effect=["3", ""]), redirect_stdout(io.StringIO()) as out:
             remote._which_host()
         self.assertIn("Type 1 or 2, or press Enter for the first choice.", out.getvalue())
+
+    def test_an_input_that_ends_at_the_menu_is_no_choice(self):
+        """Enter takes Fly.io. An input that ends there took nothing, and Fly.io's road, which opens the browser to
+        sign in, is never started for it."""
+        with mock.patch.object(local, "_answer", side_effect=[None]), redirect_stdout(io.StringIO()), \
+                self.assertRaises(remote.RemoteError) as stopped:
+            remote._which_host()
+        self.assertEqual(str(stopped.exception), "no choice was made, so nothing was made")
+
+    def test_fly_io_is_the_first_choice_and_takes_enter(self):
+        with mock.patch.object(local, "_answer", side_effect=[""]), redirect_stdout(io.StringIO()) as out:
+            remote._which_host()
+        first, second = out.getvalue().splitlines()[1:3]
+        self.assertEqual(first, "  1. Fly.io: made for you from this terminal, by Fly.io's own tool, fly (press Enter "
+                                "for this)")
+        self.assertEqual(second, "  2. Render: all in your browser, with the Deploy to Render button")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit):
+            main(["cloud", "setup", "--help"])
+        said = " ".join(out.getvalue().split())
+        self.assertIn("--host {fly,render}", said)
+        self.assertLess(said.index("fly, made and deployed from here"), said.index("render, set up in your browser"))
 
     def test_fly_is_the_road_when_asked_for_or_when_this_folders_app_is_there(self):
         made = {"fly": {"app": "chronicle-test1", "region": "fra", "done": ["app"]}}
@@ -799,9 +1095,38 @@ class RoadTests(unittest.TestCase):
                 self.assertIs(remote._on_fly(args, before, saved), road)
 
 
+class HostOrderTests(unittest.TestCase):
+    """Fly.io comes first wherever the program, the setup tool or the setup skill names both hosts: in what they
+    print, their help, their docstrings and the skill's steps."""
+
+    @staticmethod
+    def texts(path):
+        if path.suffix == ".md":
+            return re.split(r"\n\s*\n|\n(?=\d+\. |- )", path.read_text(encoding="utf-8"))     # a paragraph, a step
+        found = []
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                found.append(node.value)
+            elif isinstance(node, ast.JoinedStr):
+                found.append("".join(part.value for part in node.values if isinstance(part, ast.Constant)))
+        return found
+
+    def test_every_text_that_names_both_names_fly_io_first(self):
+        files = (sorted((ROOT / "src" / "parsica_chronicle").glob("*.py")) + sorted((ROOT / "skills").glob("*/*.py"))
+                 + sorted((ROOT / "skills").glob("*/SKILL.md")))
+        both = 0
+        for path in files:
+            for text in self.texts(path):
+                if "Fly.io" in text and "Render" in text:
+                    both += 1
+                    with self.subTest(file=path.name, text=" ".join(text.split())[:80]):
+                        self.assertLess(text.index("Fly.io"), text.index("Render"))
+        self.assertGreater(both, 4)             # 7 today: the menu's docstring, each tool's help, the skill's steps
+
+
 class DocsTests(unittest.TestCase):
-    """What docs/cloud.md says of Fly.io's commands, beside the end of the guided command, and of what a real run on
-    Fly.io found."""
+    """What the documents say of Fly.io's commands, beside the end of the guided command, and of what a real run on
+    Fly.io found: docs/cloud.md, the Fly.io page docs/testers-fly.md and docs/cloud-details.md."""
 
     def test_the_token_has_a_section_with_every_way_to_copy_it(self):
         text = (ROOT / "docs" / "cloud.md").read_text(encoding="utf-8")
@@ -848,40 +1173,40 @@ class DocsTests(unittest.TestCase):
             self.assertIn(said, text)
 
     def test_windows_gets_fly_on_the_path_of_the_window_it_was_installed_from(self):
-        """Fly.io's installer adds its folder to the PATH of new windows only (as a real run on Windows showed): the
-        step that installs fly, and the README's line for Fly.io, say what to do."""
-        step = (ROOT / "docs" / "cloud.md").read_text(encoding="utf-8").split("\n### Set it up on Fly.io\n", 1)[1]
-        step = " ".join(step.split("\n2. ", 1)[0].split())
-        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
-        readme = readme.split("[Set it up on Fly.io](docs/cloud.md#set-it-up-on-flyio).", 1)[1].split("##", 1)[0]
-        for where, text in (("docs/cloud.md", step), ("README.md", readme)):
-            for said in ('$env:Path += ";$HOME\\.fly\\bin"', "`flyctl version`", "PATH of new windows only",
-                         "`fly` or `flyctl`, whichever is there",
-                         # With a virtual environment, after activating it: Activate.ps1 run again in the window puts
-                         # back the PATH of its first activation, which drops the folder (the same real run showed it).
-                         "run that line after activating it", "after each later `Activate.ps1`"):
-                with self.subTest(where=where, said=said):
-                    self.assertIn(said, text)
+        """Fly.io's installer adds its folder to the PATH of new windows only (as a real run on Windows showed): step
+        1 of "Set it up on Fly.io" in docs/testers-fly.md, the step that installs fly, says what to do. The README is
+        not read here, so it can leave those lines to that page."""
+        text = (ROOT / "docs" / "testers-fly.md").read_text(encoding="utf-8")
+        step = text.split("\n### Set it up on Fly.io\n", 1)[1].split("\n1. ", 1)[1].split("\n2. ", 1)[0]
+        step = " ".join(step.split())
+        for said in ('$env:Path += ";$HOME\\.fly\\bin"', "`flyctl version`", "PATH of new windows only",
+                     "`fly` or `flyctl`, whichever is there",
+                     # With a virtual environment, after activating it: Activate.ps1 run again in the window puts
+                     # back the PATH of its first activation, which drops the folder (the same real run showed it).
+                     "run that line after activating it", "after each later `Activate.ps1`"):
+            with self.subTest(said=said):
+                self.assertIn(said, step)
 
     def test_fly_ios_launch_from_github_is_not_how_chronicle_is_set_up(self):
         """Fly.io's dashboard offers "Launch from GitHub", with the person's own repositories listed. Chronicle is not
         set up that way: setup makes the app, its volume and its token."""
-        section = (ROOT / "docs" / "cloud.md").read_text(encoding="utf-8").split("\n### Set it up on Fly.io\n", 1)[1]
+        section = (ROOT / "docs" / "testers-fly.md").read_text(encoding="utf-8").split("\n### Set it up on Fly.io\n", 1)[1]
         intro = " ".join(section.split("\n1. ", 1)[0].split())
         self.assertIn('"Launch from GitHub": that is not how Chronicle is set up, so close it.', intro)
         self.assertIn("`fly`: the app, its volume and its token.", intro)
         self.assertIn("Fly.io needs no access to your GitHub repositories for it.", intro)
 
     def test_the_steps_say_the_account_is_shown_by_its_email(self):
-        section = (ROOT / "docs" / "cloud.md").read_text(encoding="utf-8").split("\n### Set it up on Fly.io\n", 1)[1]
+        section = (ROOT / "docs" / "testers-fly.md").read_text(encoding="utf-8").split("\n### Set it up on Fly.io\n", 1)[1]
         step = " ".join(section.split("\n3. ", 1)[1].split("\n4. ", 1)[0].split())
         self.assertIn("It shows which Fly.io account this computer is signed in to, by its email", step)
 
     def test_the_fly_io_account_needs_a_card_said_plainly(self):
         """Without a card, Fly.io's trial stops every machine 5 minutes after it starts (a real run, and Fly.io's
         support) and ends after 7 days at most; a card brings the Free plan's $5 a month (docs.fly.io/about/free-plan,
-        December 2026). The section says so, and the README's line for Fly.io."""
-        section = (ROOT / "docs" / "cloud.md").read_text(encoding="utf-8").split("\n### Set it up on Fly.io\n", 1)[1]
+        December 2026). The section on the Fly.io page says so. The README is not read here, so it can leave that line
+        to that page."""
+        section = (ROOT / "docs" / "testers-fly.md").read_text(encoding="utf-8").split("\n### Set it up on Fly.io\n", 1)[1]
         intro = " ".join(section.split("\n1. ", 1)[0].split())
         for said in ("You need a Fly.io account with a card on it,",
                      'every machine is stopped 5 minutes after it starts (`fly logs` shows "Trial machine stopping")',
@@ -894,10 +1219,6 @@ class DocsTests(unittest.TestCase):
         self.assertNotIn("past a first trial credit", section)
         always_on = " ".join(section.split("- **One machine, always on.**", 1)[1].split("\n- **", 1)[0].split())
         self.assertIn("Fly.io's trial stops it all the same, 5 minutes after each start", always_on)
-        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
-        readme = readme.split("[Set it up on Fly.io](docs/cloud.md#set-it-up-on-flyio).", 1)[1].split("##", 1)[0]
-        self.assertIn("It needs a card on the Fly.io account: without one, Fly.io's trial stops the machine 5 minutes "
-                      "after each start.", readme)
 
     def test_where_claude_could_not_check_the_server_the_steps_say_what_to_choose(self):
         """With the machine stopped, Claude's check of the address stopped at "Couldn't check" and fell back to its own
@@ -911,7 +1232,7 @@ class DocsTests(unittest.TestCase):
                       "that screen has picked for you.", step)
 
     def test_deploying_by_hand_names_the_dockerfile(self):
-        text = " ".join((ROOT / "docs" / "cloud.md").read_text(encoding="utf-8").split())
+        text = " ".join((ROOT / "docs" / "cloud-details.md").read_text(encoding="utf-8").split())
         self.assertIn("`--dockerfile` with the `Dockerfile` in that folder", text)
 
 

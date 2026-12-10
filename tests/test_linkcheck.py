@@ -2,7 +2,7 @@
 challenge the rule proposes goes to the model once, with both entries; confirm marks it confirmed by the model, reject
 undoes it, and either way the link keeps the model, the prompt's version and why. Related links and the links a session
 made are not checked. "chronicle links check" gives the count and the cost first, then queues the links already in a
-store. Every prompt the background work sends is in docs/background.md, word for word.
+store. Every prompt the background work sends is in docs/background-prompts.md, word for word.
 
 Stores are temporary folders only, and no model is called: the transport is a fake.
 """
@@ -31,8 +31,8 @@ from helpers import BACKGROUND, TOKEN, make_ctx, ok, open_session, record_id, re
 logging.getLogger("parsica_chronicle.worker").addHandler(logging.NullHandler())   # the failures below are on purpose
 logging.getLogger("parsica_chronicle.worker").propagate = False
 
-# The document on the background work, every prompt among it.
-BACKGROUND_DOC = (Path(__file__).resolve().parent.parent / "docs" / "background.md").read_text(encoding="utf-8")
+# The page on what the background work sends, every prompt among it.
+BACKGROUND_DOC = (Path(__file__).resolve().parent.parent / "docs" / "background-prompts.md").read_text(encoding="utf-8")
 WHY = "the same retry cap, raised from 10 to 20"
 
 

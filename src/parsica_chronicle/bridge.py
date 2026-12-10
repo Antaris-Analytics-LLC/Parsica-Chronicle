@@ -46,6 +46,7 @@ from . import __version__, local, outbox, place, quick, remote, web
 # A Codex event as the service takes one, and the quick events, as the hook command makes and keeps them (events.py,
 # quick.py); the bridge hands these names on as its own.
 from .events import CODEX_SUBJECT, CODEX_TEXT, codex_event, codex_subject  # noqa: F401
+from .extras import program
 from .quick import HOOK_MISTAKE, HOOK_STOPPED, QUICK_CODEX_EVENTS, STOPPED  # noqa: F401
 from .web import Down
 
@@ -69,12 +70,23 @@ PLUGIN_VERSION = "CHRONICLE_PLUGIN_VERSION"
 # a tool answers. Nothing is sent to the service and nothing starts it.
 REMOVED_NOTE = ("Parsica Chronicle was removed from this computer, so this session has no shared journal. If the "
                 "person wants it back, they can ask to set up Chronicle.")
-REMOVED_TOOLS = ("Chronicle was removed from this computer, so its tools do nothing. To use it again, set it up "
-                 "again: chronicle local setup")
-REMOVED_CLOUD_TOOLS = ("Chronicle in the cloud was switched off on this computer, so its tools do nothing here. To use "
-                       "it again, run this in your own terminal: chronicle cloud setup")
-NOT_SET_UP = ("Chronicle is not set up on this computer yet. Run: chronicle local setup, or chronicle cloud setup to "
-              "connect to your Chronicle in the cloud")
+
+
+def removed_tools() -> str:
+    return ("Chronicle was removed from this computer, so its tools do nothing. To use it again, set it up "
+            f"again: {program()} local setup")
+
+
+def removed_cloud_tools() -> str:
+    return ("Chronicle in the cloud was switched off on this computer, so its tools do nothing here. To use it "
+            f"again, run this in your own terminal: {program()} cloud setup")
+
+
+def not_set_up() -> str:
+    return (f"Chronicle is not set up on this computer yet. Run: {program()} local setup, or {program()} cloud "
+            "setup to connect to your Chronicle in the cloud")
+
+
 # One POST to the service on this computer (web.py); the bridge's own name for it, so a test can stand in for it.
 _post = web.post_local
 
@@ -128,10 +140,10 @@ class Bridge:
         person should be told when it cannot be reached at all."""
         token = local.read_token(self.store) if self.store.is_dir() else None
         if token is None:
-            raise local.LocalError(NOT_SET_UP)
+            raise local.LocalError(not_set_up())
         address = local.cloud_address(self.store)
         if local.is_removed(self.store):
-            raise local.LocalError(REMOVED_TOOLS if address is None else REMOVED_CLOUD_TOOLS)
+            raise local.LocalError(removed_tools() if address is None else removed_cloud_tools())
         if address is not None:
             return self._send_to_the_cloud(address, token, body)
         port = local.port_of(self.store)
@@ -140,7 +152,7 @@ class Bridge:
         except Down:
             if local.ask(port, token)[0] == "other":
                 raise local.LocalError(f"something else answers on port {port} of this computer, where Chronicle's "
-                                       "local service should be. Run: chronicle local status") from None
+                                       f"local service should be. Run: {program()} local status") from None
             if not local._bring_up(self.store, local._login_entry()):
                 raise local.LocalError("Chronicle's local service is not running and did not start. Its log is "
                                        f"{self.store / local.LOG_FILE}") from None
@@ -153,8 +165,8 @@ class Bridge:
                 raise local.LocalError("Chronicle's local service stopped answering. Its log is "
                                        f"{self.store / local.LOG_FILE}") from None
         if status == 401:
-            raise local.LocalError("Chronicle's local service did not take this computer's token. Run: chronicle "
-                                   "local status")
+            raise local.LocalError("Chronicle's local service did not take this computer's token. Run: "
+                                   f"{program()} local status")
         if session:
             self.session = session
         return status, answer
@@ -165,11 +177,11 @@ class Bridge:
         try:
             status, answer, headers = remote.request(address, token, "POST", "/mcp", body, session=self.session)
         except remote.Unreachable as exc:
-            raise local.LocalError(f"your Chronicle in the cloud does not answer at {address}: {exc}. Run: chronicle "
-                                   "cloud status") from None
+            raise local.LocalError(f"your Chronicle in the cloud does not answer at {address}: {exc}. Run: "
+                                   f"{program()} cloud status") from None
         if status == 401:
             raise local.LocalError("your Chronicle in the cloud did not take this computer's token. Run this in your "
-                                   "own terminal: chronicle cloud setup --new-token")
+                                   f"own terminal: {program()} cloud setup --new-token")
         session = headers.get("Mcp-Session-Id")
         if session:
             self.session = session

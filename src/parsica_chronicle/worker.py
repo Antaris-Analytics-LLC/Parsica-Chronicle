@@ -145,9 +145,9 @@ class Worker:
 
     def start(self) -> None:
         if not self.config.background:
-            self._set("off", "the background work is off (CHRONICLE_PROVIDER is not set); nothing is queued "
+            self._set("off", f"the background work is off ({self.config.why_off}); nothing is queued "
                              "and no model is called")
-            log.info("worker off: the background work is off (CHRONICLE_PROVIDER is not set)")
+            log.info("worker off: the background work is off (%s)", self.config.why_off)
             return
         if not any(ring.configured for ring in self.rings.values()):
             names = ", ".join(dict.fromkeys(endpoint.key_var for endpoint in self.config.endpoints))

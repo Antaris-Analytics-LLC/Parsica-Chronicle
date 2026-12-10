@@ -121,17 +121,17 @@ class CommandTests(Base):
         self.assertEqual(said.getvalue(), LINE)         # nothing more of its own
 
     def test_the_docs_say_so(self):
-        local_md = " ".join((DOCS / "local.md").read_text(encoding="utf-8").split())
+        local_md = " ".join((DOCS / "local-details.md").read_text(encoding="utf-8").split())
         self.assertIn("**Ctrl+C.** A command stopped with Ctrl+C says so in one line, `chronicle: stopped by "
                       "Ctrl+C`, in place of Python's own lines, and ends as Python ends any program stopped so: by "
                       "the signal on macOS and Linux, and with Windows' own status for it there, so that a script "
                       "that ran it stops too. A hook stopped so says the same and ends with status 1. The service run "
                       "by hand, `chronicle serve`, shuts down in order instead and ends with status 0.", local_md)
-        connect_md = " ".join((DOCS / "connect.md").read_text(encoding="utf-8").split())
+        connect_md = " ".join((DOCS / "connect-details.md").read_text(encoding="utf-8").split())
         self.assertIn("A hook command that is itself written wrong says so and ends with status 1, and so does one "
                       "stopped by Ctrl+C.", connect_md)
         # The testers' guide lists what went wrong in the first runs, and says where the code was changed since.
-        testers_md = " ".join((DOCS / "testers.md").read_text(encoding="utf-8").split())
+        testers_md = " ".join((DOCS / "testers-details.md").read_text(encoding="utf-8").split())
         self.assertIn("- **Ctrl+C at one of its questions** printed a long Python error. Nothing is harmed by it. Run "
                       "the line again. It now says so in one line instead, `chronicle: stopped by Ctrl+C`.", testers_md)
 

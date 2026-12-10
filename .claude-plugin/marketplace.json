@@ -1,0 +1,13 @@
+{
+  "name": "parsica-chronicle",
+  "owner": {
+    "name": "Antaris Analytics"
+  },
+  "description": "Parsica Chronicle's own list for Claude Code. It lists one plugin, Chronicle itself, which is this repository.",
+  "plugins": [
+    {
+      "name": "parsica-chronicle",
+      "source": "./"
+    }
+  ]
+}

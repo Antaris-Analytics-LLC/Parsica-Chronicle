@@ -63,3 +63,32 @@ jobs:
 
       - name: Tree checks (expected files only, nothing shaped like a credential, no real store ids)
         run: python tools/check_tree.py
+
+  # No update ends a key or asks for the token. Here that is held against the real code of the version before, on
+  # every push: the last release's own code and this version's, each started on what the other wrote
+  # (tests/test_releases.py). The release is fetched by its tag from the public repository it was exported to, and
+  # the tests fail, not skip, when it is not there.
+  last-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the package and the test client
+        run: python -m pip install -U pip && python -m pip install -e ".[test]"
+
+      - name: Fetch the last release by its tag
+        run: |
+          release="$(sed -n 's/^LAST_RELEASE = "\(.*\)"$/\1/p' tests/test_releases.py)"
+          git clone --depth 1 --branch "v$release" https://github.com/Antaris-Analytics-LLC/Parsica-Chronicle.git "$RUNNER_TEMP/last-release"
+
+      - name: Each version starts on what the other wrote, and every key works
+        run: python -m unittest -v test_releases
+        env:
+          PYTHONPATH: src:tests
+          CHRONICLE_LAST_RELEASE_SRC: ${{ runner.temp }}/last-release/src
+          CHRONICLE_LAST_RELEASE_REQUIRED: "1"

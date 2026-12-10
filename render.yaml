@@ -1,6 +1,7 @@
 # Chronicle on Render: one web service, built from the Dockerfile in this repository, and the disk its store lives on.
 # The "Deploy to Render" link in the README reads this file, and so does Render's "New Blueprint" for a copy of the
-# repository. docs/cloud.md, under "In your own cloud account", walks through both.
+# repository. docs/testers-render.md, under "Set it up on Render", walks through the first, and
+# docs/cloud-details.md, under "From a copy of the code", the second.
 #
 # Nothing here is a secret. The token is made by Render when the service is first created, and kept as a setting of
 # your own Render account.

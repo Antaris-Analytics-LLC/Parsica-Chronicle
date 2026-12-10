@@ -1391,10 +1391,10 @@ def memory_record(ctx: ToolContext, args: Mapping[str, Any]) -> str:
             reply += (" A repeat pins nothing: memory_pin pins the record, on the user's own words. To change it, "
                       "write a record that supersedes it or search for it and read it back.")
         if pinned and not moved:
-            # A pin asked for and not made is a refused try, kept in the pin log as every other is (docs/pins.md),
-            # under the record the pin would have moved to. A pinned record's pin moves only with the link; with
-            # none to move, a repeat pins nothing. A link that cannot be set at all is the reason, as the reply
-            # gives it, even when the words were refused too.
+            # A pin asked for and not made is a refused try, kept in the pin log as every other is
+            # (docs/pins-details.md), under the record the pin would have moved to. A pinned record's pin moves only
+            # with the link; with none to move, a repeat pins nothing. A link that cannot be set at all is the
+            # reason, as the reply gives it, even when the words were refused too.
             if supersedes and store.is_pinned(supersedes):
                 reason = not_set or pin_refused or "the link was not set"
             else:

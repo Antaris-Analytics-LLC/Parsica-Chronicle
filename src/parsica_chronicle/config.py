@@ -18,9 +18,11 @@ another provider, written provider=model in CHRONICLE_FALLBACK_MODELS; that
 provider's own key is read for it, and no other provider's key is read at all.
 
 Those settings may also be saved with a command, in the store folder's
-settings.json (settings.py); the environment wins over a saved setting. A key
-saved with the key command lives in the computer's keychain (keychain.py) and
-is read only when the settings file records that it was saved there.
+settings.json (settings.py); the environment wins over a saved setting, but
+for a saved provider of none, which switches the background work off wherever
+it is said. A key saved with the key command lives in the computer's keychain
+(keychain.py) and is read only when the settings file records that it was
+saved there.
 
 One setting stands apart from the background work: CHRONICLE_CONVERSATION_COPIES,
 whether the hooks keep each prompt and reply. It is on by default and can be
@@ -31,6 +33,10 @@ service that is not a local one to make a copy a day by itself: rolling, all or
 manual, and unset it makes none, as it always has. A local service has its own
 choice, made at setup. CHRONICLE_COPY_BEFORE_UPDATE is on unless it says off: the
 copy made before newer code changes the store's layout.
+
+One is about the keys ChatGPT and Claude hold (oauth.py). CHRONICLE_OAUTH_IDLE_DAYS is
+how many days one may go without a call before it ends by itself: 90 unless it says
+another number, and off for a key that lasts until it is revoked.
 """
 
 from __future__ import annotations
@@ -44,7 +50,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from . import keychain, providers, settings
+from . import keychain, place, providers, settings
+from .extras import program
 from .providers import LEFT_TO_MODEL, Provider
 
 MIN_TOKEN_LENGTH = 24
@@ -86,6 +93,46 @@ MAX_PRICE = 100_000.0
 
 # Names that stay on a private network, where plain http is usual.
 _LOCAL_SUFFIXES = (".localhost", ".local", ".lan", ".internal", ".home.arpa")
+
+# Every setting this version takes from the environment, and its kind. A setting is one of two kinds, and a new one
+# is given its kind here as it is added:
+#   must be understood   A version that does not know it has to stop, not run without it: anything that keeps money,
+#                        access or what is stored safe. A new one is named CHRONICLE_MUST_ and then its name, and
+#                        a version from before it, finding it in its environment, does not start (not_known).
+#   safe to skip         A version that does not know it runs as if it were not there, and says so in its log. A
+#                        new one takes any other CHRONICLE_ name.
+# The names below are from before the rule, so none carries the prefix, and every version that has the rule knows
+# them. tests/test_settings.py holds the list: each name the program reads is here, and each one added later that
+# must be understood carries the prefix. The same two kinds decide which file a saved setting is kept in
+# (settings.py).
+MUST, SKIP = "must be understood", "safe to skip"
+MUST_PREFIX = "CHRONICLE_MUST_"
+SETTINGS: dict[str, str] = {
+    "CHRONICLE_STORE_PATH": MUST,               # where everything is kept
+    "CHRONICLE_TOKENS": MUST,                   # who gets in
+    "CHRONICLE_HOST": MUST,                     # the door connectors come through
+    "CHRONICLE_RUN_AS": MUST,                   # who the container runs as (cloud.py)
+    "CHRONICLE_OAUTH_IDLE_DAYS": MUST,          # when an unused key ends
+    "CHRONICLE_PROVIDER": MUST,                 # whether a paid model is called, and whose
+    "CHRONICLE_MODEL": MUST,
+    "CHRONICLE_FALLBACK_MODELS": MUST,
+    "CHRONICLE_EFFORT": MUST,
+    "CHRONICLE_BASE_URL": MUST,                 # where what is sent to a model goes
+    "CHRONICLE_API_KEY": MUST,                  # the key of a provider of one's own
+    "CHRONICLE_PRICE_IN": MUST,
+    "CHRONICLE_PRICE_OUT": MUST,
+    "CHRONICLE_CONVERSATION_COPIES": MUST,      # whether prompts and replies are kept
+    "CHRONICLE_BACKUPS": MUST,
+    "CHRONICLE_COPY_BEFORE_UPDATE": MUST,
+    "CHRONICLE_RECORD_CAP": MUST,
+    "CHRONICLE_REQUIRE_REFS_ON_VERIFIED": MUST,
+    **{spec.base_url_var: MUST for spec in providers.PROVIDERS.values()},
+    "CHRONICLE_TIMEZONE": SKIP,                 # of the page a person reads
+    "CHRONICLE_STRETCH_CHARS": SKIP,
+    "CHRONICLE_WORKER_CONCURRENCY": SKIP,
+    "CHRONICLE_PLUGIN_VERSION": SKIP,           # what a plugin's hook says of itself (bridge.py)
+    "CHRONICLE_INGEST_CAP": SKIP,               # no longer read, and said so
+}
 
 
 class ConfigError(Exception):
@@ -136,9 +183,20 @@ class Config:
     endpoints: tuple[Endpoint, ...] = ()    # every provider in the chain, the main one first; none without background work
     price: tuple[float, float] | None = None   # dollars per million tokens in and out, for the main model, when set
     notes: tuple[str, ...] = ()         # what could not be read and is worth saying, such as a keychain that failed
+    # A line for each setting found in the environment or in settings-optional.json that this version does not know
+    # and so skipped. The service says each in its log as it starts.
+    skipped: tuple[str, ...] = ()
     conversation_copies: bool = True    # whether the hooks keep each prompt and reply; off, they keep neither
     backups: str = "manual"             # the copies a service that is not local makes by itself: rolling, all, manual
     copy_before_update: bool = True     # a copy before newer code changes the store's layout
+    switched_off: str = ""              # the provider the environment names, when a saved none switches it off
+    oauth_idle_days: int | None = 90    # a connector's key ends after this many days with no call; None: it never does
+
+    @property
+    def why_off(self) -> str:
+        """Why the background work is off, in the words every message that says so gives in brackets. They are
+        true where a saved none switches off a provider the environment still names: there the variable is set."""
+        return switched_off_words() if self.switched_off else NOT_SET
 
     @property
     def db_path(self) -> Path:
@@ -208,7 +266,7 @@ def _tokens(env: Mapping[str, str]) -> tuple[str, ...]:
     if not parts:
         raise ConfigError(
             "CHRONICLE_TOKENS is not set. The service refuses to start without "
-            "at least one token; generate one with: python -m parsica_chronicle token"
+            f"at least one token; generate one with: {program()} token"
         )
     for token in parts:
         if len(token) < MIN_TOKEN_LENGTH:
@@ -257,6 +315,27 @@ def _copy_first(env: Mapping[str, str]) -> bool:
     if raw in _FALSE:
         return False
     raise ConfigError(f"{COPY_FIRST_VAR} must be on or off, got {raw!r}")
+
+
+OAUTH_IDLE_VAR = "CHRONICLE_OAUTH_IDLE_DAYS"
+DEFAULT_OAUTH_IDLE_DAYS = 90                # what a refresh key already lasts (oauth.REFRESH_TTL)
+MAX_OAUTH_IDLE_DAYS = 3650
+_DAYS = re.compile(r"[0-9]{1,4}")
+
+
+def _oauth_idle_days(env: Mapping[str, str]) -> int | None:
+    """CHRONICLE_OAUTH_IDLE_DAYS: how many days a key that ChatGPT or Claude holds may go without a call before it
+    ends by itself (oauth.end_idle_grants). 90 unless it says another number of days; off switches the rule off,
+    and a key then lasts until it is revoked. Left empty it counts as unset. None for off."""
+    raw = (env.get(OAUTH_IDLE_VAR) or "").strip().lower()
+    if not raw:
+        return DEFAULT_OAUTH_IDLE_DAYS
+    if raw == "off":
+        return None
+    if not _DAYS.fullmatch(raw) or not 1 <= int(raw) <= MAX_OAUTH_IDLE_DAYS:
+        raise ConfigError(f"{OAUTH_IDLE_VAR} must be a number of days from 1 to {MAX_OAUTH_IDLE_DAYS}, or off, "
+                          f"got {raw!r}")
+    return int(raw)
 
 
 def _provider(env: Mapping[str, str]) -> str:
@@ -459,9 +538,91 @@ def _price(env: Mapping[str, str]) -> tuple[float, float] | None:
     return prices[0], prices[1]
 
 
+class CloudConnection(ConfigError):
+    """The folder is this computer's connection to a Chronicle in the cloud, not a store on this computer. It
+    carries the folder and the address, for a command that has more to say of it (commands.py)."""
+
+    def __init__(self, message: str, folder: Path, address: str):
+        super().__init__(message)
+        self.folder, self.address = folder, address
+
+
+def cloud_connection(folder: Path) -> str | None:
+    """The web address of the Chronicle in the cloud this folder is a connection to, or None: for a store on this
+    computer, a folder with nothing in it yet, a connection removed since, or settings that cannot be read, which
+    the command that reads them next says of them."""
+    chose = place.choices(folder) or {}
+    cloud = chose.get("cloud")
+    return cloud if isinstance(cloud, str) and cloud and chose.get("removed") is not True else None
+
+
+# Why the background work is off, as every message that says so gives it in brackets (Config.why_off).
+NOT_SET = "CHRONICLE_PROVIDER is not set"
+
+
+def switched_off_words() -> str:
+    return (f"switched off with {program()} provider none, which wins over the CHRONICLE_PROVIDER the environment "
+            "sets")
+
+
+# What --store says of itself, on every command that takes it and reads its configuration here.
+STORE_HELP = (f"the store folder; default CHRONICLE_STORE_PATH, else {place.FOLDER} in your home folder, when a "
+              "Chronicle is there")
+
+
+def usual_store() -> Path:
+    """The usual store folder, .chronicle in the home folder, for a command that was given no folder: used only
+    when a Chronicle on this computer is there, its store or its settings. Nothing is made in a folder nobody
+    named. A command that made one would show an empty store as if it were the person's, or save a setting where no
+    service reads it.
+
+    On a computer that connects to a Chronicle in the cloud, the folder holds that connection's settings, and the
+    store and its settings are in the cloud. So it is never used there, with a store left in it from before or
+    without one: the message says where the Chronicle is, and a store on this computer is named with --store."""
+    try:
+        usual = Path.home() / place.FOLDER
+    except RuntimeError:
+        raise ConfigError(place.NO_HOME_STORE) from None
+    kept = (usual / settings.FILE).is_file()
+    chose = settings.local(saved_settings(usual)) if kept else {}
+    cloud = chose.get("cloud")
+    if cloud and chose.get("removed") is not True:
+        raise CloudConnection(f"no store folder was named, and the usual one, {usual}, is not used here: this "
+                              f"computer connects to a Chronicle in the cloud, at {cloud}, and its store and its "
+                              "settings are there. To work on a store on this computer, name its folder with --store",
+                              usual, cloud)
+    # The settings a cloud connection left behind, removed since, are no sign of a store here: only a store is.
+    if not ((usual / "chronicle.db").is_file() or (kept and not cloud)):
+        raise ConfigError(f"no store folder was named, and the usual one, {usual}, holds no Chronicle. Name the "
+                          "folder with --store, or set CHRONICLE_STORE_PATH")
+    return usual
+
+
+def for_command(args: Any, env: Mapping[str, str] | None = None, *, usual: bool = True) -> dict[str, str]:
+    """The environment a command reads its configuration from: the process's own, with the store folder the
+    command line names, a leading ~ in it read as the home folder. A command that takes --store and was given none,
+    where CHRONICLE_STORE_PATH is not set either, uses the usual folder (usual_store), as chronicle local does.
+
+    The service itself asks with usual=False, and is given no folder it was not told: for it CHRONICLE_STORE_PATH
+    has no default on purpose (store_path), since a service started with the variable lost would answer from
+    whatever store the home folder happens to hold. Raises ConfigError where the usual folder is needed and holds
+    no Chronicle."""
+    env = dict(os.environ if env is None else env)
+    named = getattr(args, "store", None)
+    if named:
+        try:
+            env["CHRONICLE_STORE_PATH"] = str(Path(named).expanduser())
+        except RuntimeError:                    # a ~ named, and no home folder to be found
+            raise ConfigError(place.NO_HOME_STORE) from None
+    elif usual and hasattr(args, "store") and not env.get("CHRONICLE_STORE_PATH", "").strip():
+        env["CHRONICLE_STORE_PATH"] = str(usual_store())
+    return env
+
+
 def store_path(env: Mapping[str, str]) -> Path:
-    """CHRONICLE_STORE_PATH: the folder that holds the store and its settings. It has no default on purpose. It is
-    made when it is not there yet, and it has to be writable."""
+    """CHRONICLE_STORE_PATH: the folder that holds the store and its settings. For the service it has no default
+    on purpose; a command that takes --store falls back to the usual folder before it gets here (for_command). It
+    is made when it is not there yet, and it has to be writable."""
     raw_path = env.get("CHRONICLE_STORE_PATH", "").strip()
     if not raw_path:
         raise ConfigError(
@@ -482,10 +643,29 @@ def store_path(env: Mapping[str, str]) -> Path:
 
 def saved_settings(path: Path) -> dict:
     """The settings saved in the store folder. Raises ConfigError for a settings file it cannot use."""
+    return _saved(path)[0]
+
+
+def _saved(path: Path) -> tuple[dict, tuple[str, ...]]:
+    """The settings saved in the store folder, and a line for each one this version found and skipped."""
     try:
-        return settings.read(path)
+        return settings.read_all(path)
     except settings.SettingsError as exc:
         raise ConfigError(str(exc)) from None
+
+
+def not_known(env: Mapping[str, str]) -> tuple[str, ...]:
+    """A line for each CHRONICLE_ name in the environment that this version does not know (SETTINGS) and skips. One
+    whose name says it must be understood (MUST_PREFIX) is not skipped: it is a ConfigError, and nothing starts."""
+    skipped = []
+    for name in sorted(env):
+        if not name.startswith("CHRONICLE_") or name in SETTINGS:
+            continue
+        if name.startswith(MUST_PREFIX):
+            raise ConfigError(f"{name} must be understood, and this version does not know it, so the service does "
+                              "not start. Update Chronicle, or take it out of the environment.")
+        skipped.append(f"{name} is not a setting this version knows, so it is skipped.")
+    return tuple(skipped)
 
 
 def _concurrency(env: Mapping[str, str]) -> int:
@@ -560,15 +740,21 @@ def load(env: Mapping[str, str] | None = None, *, need_tokens: bool = True, read
     read_keychain=False, so checking never opens the keychain.
     """
     env = os.environ if env is None else env
+    skipped = not_known(env)
     path = store_path(env)
     if saved is None:
-        saved = saved_settings(path)
+        saved, skipped_saved = _saved(path)
+        skipped += skipped_saved
     in_keychain = settings.keychain_names(saved)
+    switched_off = (settings.switched_off(env, saved) or "").lower()     # the provider a saved none switches off
     env = settings.effective(env, saved)
 
     provider = _provider(env)
-    chain = _chain(env, provider)
-    effort, effort_set = _effort(env, provider)
+    # While a saved none switches off the provider the environment names, what the environment set for that
+    # provider is still read by its rules, as it was before: switching off never stops a service that started.
+    rules = switched_off if switched_off in providers.PROVIDERS else provider
+    chain = _chain(env, rules)
+    effort, effort_set = _effort(env, rules)
     notes: list[str] = []
     if env.get("CHRONICLE_INGEST_CAP", "").strip():     # gone with ingest-4: every record the model returns is kept
         notes.append("CHRONICLE_INGEST_CAP is set and no longer read: every record the model returns is written")
@@ -593,7 +779,10 @@ def load(env: Mapping[str, str] | None = None, *, need_tokens: bool = True, read
         endpoints=endpoints,
         price=_price(env),
         notes=tuple(notes),
+        skipped=skipped,
+        switched_off=switched_off,
         conversation_copies=_copies(env),
         backups=_backups(env),
         copy_before_update=_copy_first(env),
+        oauth_idle_days=_oauth_idle_days(env),
     )

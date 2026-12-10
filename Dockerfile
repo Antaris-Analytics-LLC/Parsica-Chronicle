@@ -7,7 +7,7 @@
 #     docker build -t chronicle .
 #     docker run -e CHRONICLE_TOKENS -v chronicle-store:/data -p 127.0.0.1:8000:8000 chronicle
 #
-# docs/cloud.md, under "In your own cloud account", has the rest.
+# docs/cloud-details.md, under "On any other Docker host", has the rest.
 
 FROM python:3.13-slim
 

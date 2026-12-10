@@ -1,10 +1,12 @@
 """Keys kept in the computer's own keychain: the macOS Keychain, the Windows Credential Manager, or the Secret
-Service on Linux, through the keyring package (the keychain extra: pip install "parsica-chronicle[keychain]").
+Service on Linux, through the keyring package, which comes with Chronicle's keychain extra. chronicle key installs
+it by itself before it asks for a key, where Chronicle was installed with pip (commands.cmd_key); anywhere else,
+extras.py gives the line that installs it, in the message that finds it missing.
 
 A key is saved under the service name parsica-chronicle and the name of the environment variable it stands in
-for, such as OPENAI_API_KEY. Chronicle reads one only when the settings file records that it was saved there
-(settings.KEYCHAIN), and an environment variable of the same name always wins. Nothing here prints or logs a
-key, and no message carries one.
+for, such as OPENAI_API_KEY, or AWS_BEARER_TOKEN_BEDROCK for Amazon Bedrock's. Chronicle reads one only when the
+settings file records that it was saved there (settings.KEYCHAIN), and an environment variable of the same name
+always wins. Nothing here prints or logs a key, and no message carries one.
 
 Tests never reach a real keychain: tests/helpers.py puts an in-memory stand-in in BACKEND before any test runs.
 """
@@ -13,10 +15,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import extras
 from .gates import mask_credentials
 
 SERVICE = "parsica-chronicle"
-INSTALL = 'pip install "parsica-chronicle[keychain]"'
 BACKEND: Any = None             # the keyring module, loaded on first use; tests put a stand-in here
 
 
@@ -30,9 +32,18 @@ def _backend() -> Any:
         try:
             import keyring
         except ImportError:
-            raise KeychainError(f"the keyring package is not installed ({INSTALL})") from None
+            raise KeychainError(extras.not_installed("keyring", "keychain")) from None
         BACKEND = keyring
     return BACKEND
+
+
+def installed() -> bool:
+    """Whether the keyring package is there to load. chronicle key asks before it installs it (commands.cmd_key)."""
+    try:
+        _backend()
+    except KeychainError:
+        return False
+    return True
 
 
 def ready() -> None:

@@ -293,6 +293,25 @@ class StoreFolderFileTests(unittest.TestCase):
         self.assertEqual(settings.read(store)[settings.LOCAL]["port"], 24766)
         self.assertTrue(owner_only(store / settings.FILE))
 
+    def test_what_is_safe_to_skip_goes_in_the_settings_file_where_the_longer_name_does_not_fit(self):
+        """settings-optional.json is nine letters longer than settings.json. In a folder where only settings.json
+        fits, what would go to it is kept in settings.json, as before there were two files, and nothing is lost."""
+        store = long_folder(self.base / "o", WINDOWS_PATH_MOST - len(settings.FILE) - 1)
+        saved = {"CHRONICLE_PROVIDER": "none", "CHRONICLE_MODEL": "m", settings.SAVED_FOR: "openai",
+                 settings.KEYCHAIN: ["AWS_BEARER_TOKEN_BEDROCK"]}
+        with windows_path_limit():
+            settings.write(store, saved)
+            self.assertEqual(settings.read(store), saved)
+            settings.write(store, {"CHRONICLE_PROVIDER": "openai"})                 # and taken out again
+            self.assertEqual(settings.read(store), {"CHRONICLE_PROVIDER": "openai"})
+        self.assertFalse((store / settings.OPTIONAL_FILE).exists())
+        roomy = long_folder(self.base / "r", WINDOWS_PATH_MOST - len(settings.OPTIONAL_FILE) - 1)
+        with windows_path_limit():                                  # where the longer name just fits, it is used
+            settings.write(roomy, saved)
+            self.assertEqual(settings.read(roomy), saved)
+        self.assertNotIn("saved_for", (roomy / settings.FILE).read_text(encoding="utf-8"))
+        self.assertIn("saved_for", (roomy / settings.OPTIONAL_FILE).read_text(encoding="utf-8"))
+
     def test_a_settings_file_held_for_a_moment_is_written_all_the_same(self):
         store = self.base / "store"
         store.mkdir()
@@ -413,7 +432,7 @@ class TheStoreTests(unittest.TestCase):
                              1)
 
     def test_local_md_says_so(self):
-        text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "local.md").read_text(
+        text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "local-details.md").read_text(
             encoding="utf-8").split())
         self.assertIn("with an access list of its own: the store itself, `chronicle.db`, the token, the settings,",
                       text)

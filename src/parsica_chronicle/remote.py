@@ -1,9 +1,10 @@
 """This computer's side of a Chronicle in a person's own cloud account (cloud.py runs the service there).
 
-    chronicle cloud setup     the guided command: the hosting service's steps, the service's web address, and its
-                              token at a hidden prompt; both checked, then kept on this computer for Claude Code and
-                              Codex, and the steps for Claude chat and ChatGPT given with the address filled in. At
-                              Fly.io it makes and deploys the service itself, with Fly.io's own tool (fly.py)
+    chronicle cloud setup     the guided command. At Fly.io it makes and deploys the service itself, with Fly.io's
+                              own tool (fly.py). At Render: the hosting service's steps, the service's web address,
+                              and its token at a hidden prompt, both checked. Either way the address and the token
+                              are then kept on this computer for Claude Code and Codex, and the steps for Claude
+                              chat and ChatGPT given with the address filled in
     chronicle cloud status    whether it answers, whether it takes this computer's token, and what it holds
     chronicle cloud backup    a checked copy of the whole store, saved on this computer
     chronicle cloud remove    Chronicle's tools and hooks switched off on this computer; everything kept
@@ -43,9 +44,10 @@ import webbrowser
 from datetime import datetime, timezone
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import backup, fly, keychain, local, private
+from .extras import program
 # The requests themselves, on the standard library alone, as a hook sends them too (web.py).
 from .web import _OPENER, Unreachable, request
 from .web import why as _why
@@ -57,6 +59,7 @@ LOOPBACK = ("127.0.0.1", "localhost")
 _HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
 TOKEN_MOST = 512                # a pasted token longer than this is not a token
 RENDER_DEPLOY = "https://render.com/deploy?repo="
+HOSTS = ("fly", "render")       # where a Chronicle in the cloud runs, as --host takes it: Fly.io first, as in the menu
 COPY_SUFFIX = "-cloud.db"       # a copy of the cloud's store, in the backups folder of this computer's store folder
 SIDE_FILES = ("-wal", "-shm", "-journal")     # what SQLite may keep beside a database file it opened
 
@@ -192,7 +195,7 @@ def release_repository() -> str | None:
 
 def _host_steps() -> None:
     """Render's steps, for a person whose Chronicle is not running yet, and its page opened when they want it."""
-    print("To make one at Render, as \"Set it up on Render\" in docs/cloud.md walks through:")
+    print("To make one at Render, as \"Set it up on Render\" in docs/testers-render.md walks through:")
     print("  1. The Deploy to Render button. Render shows one service and its disk; click Deploy Blueprint.")
     print("  2. Wait until the service's page says Live, a few minutes.")
     print("  3. Its address is at the top of that page. Its token is CHRONICLE_TOKENS, under Environment.")
@@ -203,18 +206,24 @@ def _host_steps() -> None:
     print("Come back here when the service's page says Live.")
 
 
-def _ask_address(before: str | None) -> str:
-    """The service's web address, typed by the person; the one kept before when they press Enter."""
+def _ask_address(before: str | None, not_made: Callable[[], None] | None = None) -> str:
+    """The service's web address, typed by the person; the one kept before when they press Enter. With *not_made*,
+    where the person said it runs at Render (--host render), Enter alone says it is not made yet: *not_made* gives
+    the steps that make one, once, and the address is asked for again."""
     if not local.someone_to_ask():
-        raise RemoteError("give the service's address with --address, or run this in your own terminal: chronicle "
-                          "cloud setup")
+        raise RemoteError("give the service's address with --address, or run this in your own terminal: "
+                          f"{program()} cloud setup")
     while True:
-        hint = f" [{before}]" if before else ""
+        hint = f" [{before}]" if before else " (press Enter if it is not made yet)" if not_made else ""
         answer = local._answer(f"The service's web address{hint}: ")
         if answer is None:
             raise RemoteError("no address was given, so nothing was changed")
         if not answer and before:
             return before
+        if not answer and not_made:
+            not_made()
+            not_made = None                                 # said once: Enter after that is no address
+            continue
         try:
             return web_address(answer)
         except RemoteError as exc:
@@ -247,16 +256,21 @@ def _token_to_copy(store: Path, where: str) -> str:
 
 
 def _which_host() -> str:
-    """Where a person's new Chronicle should run, asked: Render, or Fly.io."""
+    """Where a person's new Chronicle should run, asked: Fly.io, or Render. Fly.io is the first choice and takes
+    Enter, and taking it makes nothing yet: its road asks for a name and a region, and has no region of its own to
+    fall back on (fly.ask_region). An input that ends before an answer is no choice, and stops here: Fly.io's road
+    would open the browser to sign in."""
     print("Where should it run?")
-    print("  1. Render: all in your browser, with the Deploy to Render button (press Enter for this)")
-    print("  2. Fly.io: made for you from this terminal, by Fly.io's own tool, fly")
+    print("  1. Fly.io: made for you from this terminal, by Fly.io's own tool, fly (press Enter for this)")
+    print("  2. Render: all in your browser, with the Deploy to Render button")
     while True:
         answer = local._answer("Your choice [1]: ")
-        if answer in (None, "", "1", "render"):
-            return "render"
-        if answer in ("2", "fly", "fly.io"):
+        if answer is None:
+            raise RemoteError("no choice was made, so nothing was made")
+        if answer in ("", "1", "fly", "fly.io"):
             return "fly"
+        if answer in ("2", "render"):
+            return "render"
         print("Type 1 or 2, or press Enter for the first choice.")
 
 
@@ -272,6 +286,7 @@ def _on_fly(args: argparse.Namespace, before: dict[str, Any], saved: str | None)
 
 
 def _fly_road(store: Path, args: argparse.Namespace, before: dict[str, Any], notes: list[str]) -> int:
+    fly.confirm_new(store, before, args.token_store)    # the first question of all, where a new one would be made
     where = local._choose_token_store(args.token_store, before.get("token"))
     address, token, health, token_note = fly.setup(store, args, before, where)
     return _connected(store, address, token, health, where, notes, before, local.cloud_address(store), token_note,
@@ -297,12 +312,19 @@ def cmd_setup(args: argparse.Namespace) -> int:
         raise RemoteError("the token is pasted at a hidden prompt, and nothing here can hide what is typed. Run this "
                           "in your own terminal, not in a Claude Code session: "
                           + local.command_line(store, "cloud", "setup"))
+    # A token that goes in the keychain: what reaches it is installed and tried first, before an address or the
+    # token is asked for, and before a connection kept here is touched.
+    if local.token_store_known(args.token_store, before.get("token")) == "keychain":
+        local.ready_keychain()
     if token is None:
         if address is None and saved is not None:
             address = saved                             # the one kept before; --address gives another
-        if address is None:
+        if address is None and args.host == "render":
+            # The person said it runs at Render, so whether it runs already is not asked: the address is, at once.
+            address = _ask_address(None, not_made=_host_steps)
+        elif address is None:
             if not _yes("Is your Chronicle already running?", False):
-                if (args.host or _which_host()) == "fly":
+                if _which_host() == "fly":
                     return _fly_road(store, args, before, notes)
                 _host_steps()
             address = _ask_address(None)
@@ -319,6 +341,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
     address = address or saved
     health = check(address, token)
     where = local._choose_token_store(args.token_store, before.get("token"))
+    if where == "keychain":
+        local.ready_keychain()                          # the answer just given: before a connection here is touched
     return _connected(store, address, token, health, where, notes, before, saved)
 
 
@@ -553,11 +577,12 @@ def add_actions(actions: Any) -> None:
                                        "token at a hidden prompt, both checked, then kept for Claude Code and Codex. "
                                        "Run it in your own terminal.")
     p.add_argument("--address", help="the service's web address, such as https://chronicle-abcd.onrender.com")
-    p.add_argument("--host", choices=("render", "fly"),
-                   help="where it runs: render, set up in your browser, or fly, made and deployed from here by "
-                        "Fly.io's own tool; asked when left out")
+    p.add_argument("--host", choices=HOSTS,
+                   help="where it runs: fly, made and deployed from here by Fly.io's own tool, or render, set up in "
+                        "your browser; asked when left out")
     p.add_argument("--code", help="for Fly.io: the folder of a copy of Chronicle's code to build it from, such as the "
-                                  "plugin's own folder")
+                                  "plugin's own folder; left out for a new Chronicle, the copy this one was "
+                                  "installed from")
     p.add_argument("--token-store", choices=local.TOKEN_STORES,
                    help="where this computer keeps the token; asked when left out, with file offered first")
     p.add_argument("--new-token", action="store_true",

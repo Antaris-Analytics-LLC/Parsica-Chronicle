@@ -7,6 +7,7 @@ Stores are temporary folders only, and no model is called: the worker runs on th
 
 import hashlib
 import json
+import re
 import sqlite3
 import unittest
 from datetime import timedelta
@@ -125,7 +126,7 @@ class ClaudeCodeTests(unittest.TestCase):
         page = viewer.overview_page(self.store, base="")
         self.assertIn("turns marked not to keep (#nokeep)", page)
         self.assertIn("sessions marked not to keep (#no-session)", page)
-        # What was written from the earlier turns stays: it is durable memory, deleted only by the person.
+        # What was written from the earlier turns stays: it is durable memory, which Chronicle never deletes.
         self.assertEqual([e["text"] for e in self.store.journal_entries(session=UUID)], ["Done: the first two turns."])
 
     def test_an_older_sqlite_rebuilds_the_index_instead_and_still_leaves_no_trace(self):
@@ -167,6 +168,45 @@ class ClaudeCodeTests(unittest.TestCase):
 
 SESSION = "codex-nokeep-session"
 SUBJECT = "website"
+
+
+class WhatStaysTests(unittest.TestCase):
+    """What a mark does not touch is durable memory, and stays. The docstrings of marks.py and of the store once sent
+    a person to the store viewer to delete it, where the viewer's pages only read and nothing in Chronicle deletes a
+    record or a journal entry."""
+
+    SOURCES = sorted((Path(__file__).resolve().parent.parent / "src" / "parsica_chronicle").rglob("*.py"))
+
+    def test_the_only_rows_chronicle_deletes_are_old_conversation_copies(self):
+        deleted: dict[str, set[str]] = {}
+        for path in self.SOURCES:
+            text = path.read_text(encoding="utf-8")
+            for table in re.findall(r"DELETE\s+FROM\s+(\w+)", text, re.IGNORECASE):
+                deleted.setdefault(table, set()).add(path.name)
+            with self.subTest(file=path.name):                      # and none whose table this test cannot read
+                self.assertNotRegex(text, r"(?i)DELETE\s+FROM\s+[^\w\s]")
+        keys = {"oauth_clients", "oauth_grants", "oauth_tokens", "meta"}
+        self.assertEqual(set(deleted) - keys, {"turns", "probe"})   # copies past their time; a row of an SQLite
+                                                                    # probe's own table
+        # A restore keeps the keys of the store it replaces. So it takes the copy's own keys out of its working
+        # file, and the two records the service keeps of its tokens and of its rule for idle keys, before the
+        # store's own go in (backup._carry_keys). Never from a store in use, and never anything a person wrote.
+        self.assertEqual({table: deleted.get(table) for table in keys}, {table: {"backup.py"} for table in keys})
+        source = (Path(__file__).resolve().parent.parent / "src" / "parsica_chronicle" / "backup.py").read_text(
+            encoding="utf-8")
+        self.assertEqual(re.findall(r'DELETE\s+FROM\s+\w+[^"]*', source),
+                         ["DELETE FROM oauth_tokens", "DELETE FROM oauth_grants", "DELETE FROM oauth_clients",
+                          "DELETE FROM meta WHERE key IN ('oauth_token_marks', 'oauth_idle_rule')"])
+
+    def test_nothing_says_the_viewer_deletes(self):
+        self.assertGreater(len(self.SOURCES), 50)
+        for path in self.SOURCES:
+            with self.subTest(file=path.name):
+                self.assertNotRegex(" ".join(path.read_text(encoding="utf-8").split()),
+                                    r"(?i)deletes? (it|them|one) in the (store )?viewer")
+        self.assertIn("Chronicle deletes neither, and the store viewer's pages only read",
+                      " ".join((marks.__doc__ or "").split()))
+        self.assertIn("read-only pages", viewer.__doc__ or "")
 
 
 class CodexTests(unittest.TestCase):

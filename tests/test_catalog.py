@@ -439,16 +439,16 @@ class UntouchedTests(unittest.TestCase):
                 Store(path)
             waited = time.monotonic() - started
             self.assertIn("locked", str(caught.exception))
-            self.assertGreaterEqual(waited, 4.5)                    # docs/local.md's five seconds, and no fewer
+            self.assertGreaterEqual(waited, 4.5)                    # docs/local-details.md's five seconds, no fewer
             self.assertLess(waited, 15)                             # nor many more
         finally:
             _out, err = writer.communicate(input="", timeout=60)
         self.assertEqual(writer.returncode, 0, err)
 
     def test_a_writer_that_lets_go_within_five_seconds_is_waited_for_and_the_store_opens(self):
-        """No test held the five seconds docs/local.md gives before this one: with the check's wait at nothing, every
-        test passed. A writer still at work that lets go a second and a half on is waited for, and the store opens; the
-        test above holds the other side, a writer that never does."""
+        """No test held the five seconds docs/local-details.md gives before this one: with the check's wait at
+        nothing, every test passed. A writer still at work that lets go a second and a half on is waited for, and the
+        store opens; the test above holds the other side, a writer that never does."""
         path = self.store()
         writer = subprocess.Popen([sys.executable, "-c", WRITES_AND_HOLDS, str(path)], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

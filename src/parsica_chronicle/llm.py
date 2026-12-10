@@ -34,6 +34,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
+from . import extras
 from .config import _MODEL_NAME, EFFORT_LEFT_TO_MODEL, NO_KEY, ApiKey, Endpoint
 from .gates import mask_credentials
 from .providers import PROVIDERS
@@ -292,14 +293,11 @@ class AnthropicTransport:
 # agreement still being made): the job moves on to the next model, and the key stays in use.
 _BEDROCK_CREDENTIALS = re.compile(r"(?i)security token|signature|credential|expired|api key|bearer|access key")
 
-# Where boto3 comes from, for a message that says it is missing.
-_BOTO3 = 'pip install "parsica-chronicle[bedrock]"'
-
-
 def _not_installed(package: str) -> str:
     """What a missing SDK is told as. Each SDK is an extra named after its package (pyproject.toml), so a
-    Chronicle that calls no model installs none."""
-    return f'the {package} package is not installed (pip install "parsica-chronicle[{package}]")'
+    Chronicle that calls no model installs none. The message gives the line that installs the extra from the copy
+    of the code Chronicle was installed from, and names no package index: Chronicle is on none (extras.py)."""
+    return extras.not_installed(package)
 
 
 class BedrockTransport(AnthropicTransport):
@@ -353,7 +351,7 @@ class BedrockTransport(AnthropicTransport):
             if (exc.name or "").partition(".")[0] == "anthropic":       # the SDK itself, not AWS's library
                 raise CallError("key", f"{self._api}: {_not_installed('anthropic')}") from None
             raise CallError("key", f"signing in to {self._api} with AWS's own credentials needs boto3, which is "
-                                   f"not installed ({_BOTO3}); or set a Bedrock API key") from None
+                                   f"not installed ({extras.how('bedrock')}); or set a Bedrock API key") from None
         except RuntimeError as exc:
             if "credentials" not in str(exc):
                 raise

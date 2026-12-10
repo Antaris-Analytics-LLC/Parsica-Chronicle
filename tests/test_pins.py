@@ -213,7 +213,8 @@ REFUSED = [
     ("Replace it and pin it. Actually, wait.", "Replace it and pin it", "replace", NOT_ALONE),
     ("Good. Replace it and pin it.", "Replace it and pin it", "replace", NOT_ALONE),
 ]
-# What the rule does not catch, and docs/pins.md says so: a command that is the whole message and means something else.
+# What the rule does not catch, and docs/pins-details.md says so: a command that is the whole message and means
+# something else.
 BEYOND_THE_RULE = [
     ("Pin it for nothing.", "Pin it", "pin"),                                # reads "nothing" as a project
 ]

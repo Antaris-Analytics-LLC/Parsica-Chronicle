@@ -247,6 +247,10 @@ color:var(--muted)}
 .consent .row{display:flex;gap:12px;margin-top:24px}
 .consent button{flex:1;color:var(--soft);border-color:var(--rule2)}
 .consent button.allow{color:var(--gold);border-color:var(--gold)}
+.consent a.go{flex:1;padding:10px 16px;border:1px solid var(--gold);border-radius:12px;text-align:center;
+text-decoration:none;font-weight:500}
+.consent a.go:hover{color:var(--white);border-color:var(--white)}
+.consent a.go:focus{outline:2px solid var(--gold);outline-offset:2px}
 .consent .warn{color:var(--gold)}
 .consent .who{font-family:var(--serif);font-weight:600;font-size:30px;color:var(--white)}
 footer.site-foot{margin-top:88px;padding-top:22px;border-top:1px solid var(--rule);font-size:16px;color:var(--muted);

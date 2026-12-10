@@ -4019,7 +4019,8 @@ class Store:
     def mark_session_nokeep(self, session_id: str) -> int:
         """#no-session (marks.py): the session keeps nothing from now on, and the text of every turn it already has,
         live or archived, is removed from the store. Returns how many turns held text. What was written from those
-        turns before (checkpoints, records) stays: it is durable memory, and the person deletes it in the viewer."""
+        turns before (checkpoints, records) stays: it is durable memory, which Chronicle never deletes, and the
+        store viewer's pages only read."""
         with self.connect() as conn:
             with self.transaction(conn):
                 conn.execute("UPDATE sessions SET nokeep_at = coalesce(nokeep_at, ?) WHERE id = ?", (iso(), session_id))

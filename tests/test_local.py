@@ -29,7 +29,7 @@ from unittest import mock
 
 from starlette.testclient import TestClient
 
-from parsica_chronicle import autostart, keychain, local, look, settings
+from parsica_chronicle import autostart, bridge, config, extras, keychain, local, look, settings, signin
 from parsica_chronicle.__main__ import main
 from parsica_chronicle.app import LocalMode, create_app
 
@@ -180,8 +180,8 @@ class FolderTests(LocalCase):
 
     def test_only_its_owner_can_read_it(self):
         """On a Mac or Linux, the folder and both files by their modes. On Windows the folder is made as Python makes
-        a folder its owner's, and both files have an access list of their own, their owner's alone (docs/local.md,
-        "Who can read the store")."""
+        a folder its owner's, and both files have an access list of their own, their owner's alone
+        (docs/local-details.md, "Who can read the store")."""
         self.run_local("setup")
         if os.name == "nt":
             self.assertTrue(like_a_private_folder(self.store))
@@ -301,6 +301,89 @@ class TokenTests(LocalCase):
         self.assertIn("this computer has no keychain the keyring package can reach", err)
         self.assertEqual(self.token(), token)                             # the file and the choice stand
         self.assertEqual(self.saved()[settings.LOCAL]["token"], "file")
+
+    def test_the_keychain_installs_what_reaches_it_first_the_way_chronicle_key_does(self):
+        """--token-store keychain on a Chronicle that lacks the keyring package: it is installed before the token is
+        touched, and the token then goes into the keychain. Nothing here installs anything."""
+        self.run_local("setup")
+        token = self.token()
+        python = "/home/you/.chronicle/program/bin/python"
+        asked = []
+
+        def pip(argv, timeout):
+            asked.append(argv[argv.index("--no-input") + 1:])
+            sys.modules["keyring"] = self.chain                 # an install that works leaves a keyring to import
+            return 0, "Successfully installed\n"
+
+        with mock.patch.object(keychain, "BACKEND", None), mock.patch.dict("sys.modules", {"keyring": None}), \
+                mock.patch.object(extras, "PIP", pip), mock.patch.object(extras, "python", lambda: python), \
+                mock.patch.object(extras, "missing", lambda extra: ["keyring>=25,<26"] if extra == "keychain" else []):
+            self.assertFalse(keychain.installed())
+            code, out, err = self.run_local("setup", "--token-store", "keychain")
+            self.assertEqual((code, err, asked), (0, "", [["keyring>=25,<26"]]))
+            self.assertTrue(out.startswith(
+                "Installing what reaches this computer's keychain: keyring>=25,<26, from the Python Package Index, "
+                f"into the Python that runs Chronicle ({python}). This can take a minute.\nInstalled.\n"), out)
+            self.assertIn("moved to this computer's keychain", out)
+            self.assertEqual(self.chain.saved, {(keychain.SERVICE, local.TOKEN_NAME): token})
+            self.assertFalse((self.store / local.TOKEN_FILE).exists())
+            self.assertEqual(self.run_local("setup")[0], 0)     # there now: not installed again
+            self.assertEqual(asked, [["keyring>=25,<26"]])
+
+    def test_a_keyring_that_cannot_be_installed_leaves_the_token_where_it_was(self):
+        self.run_local("setup")
+        token = self.token()
+        with mock.patch.object(keychain, "BACKEND", None), mock.patch.dict("sys.modules", {"keyring": None}), \
+                mock.patch.object(extras, "PIP", lambda argv, timeout: (1, "ERROR: no network\n")), \
+                mock.patch.object(extras, "missing", lambda extra: ["keyring>=25,<26"] if extra == "keychain" else []):
+            code, out, err = self.run_local("setup", "--token-store", "keychain")
+        self.assertEqual(code, 2)
+        self.assertIn("It could not be installed. The end of what pip said:\n  ERROR: no network\n", out)
+        self.assertEqual(err, "chronicle: the token was not put in this computer's keychain: the keyring package, "
+                              "which reaches it, could not be installed. To keep the token in a file instead, run "
+                              "this again with --token-store file\n")
+        self.assertEqual(self.token(), token)                             # the file and the choice stand
+        self.assertEqual(self.saved()[settings.LOCAL]["token"], "file")
+        self.assertEqual(self.chain.saved, {})
+
+    def test_a_keyring_that_cannot_be_installed_stops_setup_before_it_stops_or_asks_anything(self):
+        """The service runs, and setup is asked for another port and the keychain. With no install, the service is
+        still up on its old port, and the question about copies was never asked."""
+        self.run_local("setup")
+        self.assertTrue(self.service.up)
+        with mock.patch.object(keychain, "BACKEND", None), mock.patch.dict("sys.modules", {"keyring": None}), \
+                mock.patch.object(extras, "PIP", lambda argv, timeout: (1, "ERROR: no network\n")), \
+                mock.patch.object(extras, "missing", lambda extra: ["keyring>=25,<26"] if extra == "keychain" else []):
+            code, _out, err = self.run_local("setup", "--port", "31999", "--token-store", "keychain", tty=True)
+        self.assertEqual(code, 2)
+        self.assertIn("the keyring package, which reaches it, could not be installed", err)
+        self.assertEqual((self.service.stops, self.service.up, self.asked), (0, True, 0))
+        self.assertEqual(self.saved()[settings.LOCAL], {"backups": "rolling", "port": 24766, "token": "file"})
+
+    def test_a_port_that_cannot_be_used_is_said_before_anything_is_installed(self):
+        with mock.patch.object(keychain, "BACKEND", None), mock.patch.dict("sys.modules", {"keyring": None}), \
+                mock.patch.object(extras, "missing", lambda extra: ["keyring>=25,<26"]):
+            code, out, err = self.run_local("setup", "--port", "80", "--token-store", "keychain")
+        self.assertEqual((code, out), (2, ""))                              # helpers' pip refuses any install
+        self.assertEqual(err, "chronicle: the port must be a number from 1024 to 65535\n")
+
+    def test_the_keychain_chosen_at_the_question_is_made_ready_before_the_next_question(self):
+        with mock.patch.object(keychain, "BACKEND", None), mock.patch.dict("sys.modules", {"keyring": None}), \
+                mock.patch.object(extras, "PIP", lambda argv, timeout: (1, "ERROR: no network\n")), \
+                mock.patch.object(extras, "missing", lambda extra: ["keyring>=25,<26"] if extra == "keychain" else []):
+            code, out, err = self.run_local("setup", tty=True, typed=["2", "1"])
+        self.assertEqual(code, 2)
+        self.assertIn("the keyring package, which reaches it, could not be installed", err)
+        self.assertEqual(self.asked, 1)                                     # where the token goes, and no more
+        self.assertNotIn("back it up", out.lower())
+        self.assertFalse((self.store / local.TOKEN_FILE).exists())
+        self.assertEqual(self.service.spawned, [])
+
+    def test_a_token_kept_in_a_file_installs_nothing(self):
+        with mock.patch.object(keychain, "BACKEND", None), mock.patch.dict("sys.modules", {"keyring": None}), \
+                mock.patch.object(extras, "missing", lambda extra: ["keyring>=25,<26"]):
+            code, _out, err = self.run_local("setup", "--token-store", "file")      # helpers' pip refuses any install
+        self.assertEqual((code, err), (0, ""))
 
     def test_the_settings_file_can_never_hold_the_token(self):
         self.run_local("setup")
@@ -574,6 +657,80 @@ class CommandTests(LocalCase):
         self.assertIn("The service was not running.", out)
         self.assertNotIn("switched off", out)                              # there was nothing to switch off
         self.assertFalse(self.store.exists())
+
+
+class ProgramPathTests(LocalCase):
+    """Where this computer's PATH does not find chronicle, as after the setup tool's install, which keeps Chronicle
+    in a program folder of its own, a message names the program by its full path, so the line works as it is
+    pasted. Where the PATH finds it, the line stays short (extras.program)."""
+
+    PROGRAM = str(Path("/home/you/.chronicle/program/bin/chronicle"))
+
+    def not_on_the_path(self, program=None):
+        return mock.patch.multiple(extras, BARE=lambda: False, _own_command=lambda: Path(program or self.PROGRAM))
+
+    def test_what_a_command_prints_and_what_it_refuses_with(self):
+        with self.not_on_the_path():
+            _code, out, _err = self.run_local("status")
+            self.assertIn(f"To set it up: {self.PROGRAM} local setup\n", out)
+            code, _out, err = self.run_local("start")
+            self.assertEqual((code, err), (2, f"chronicle: this computer is not set up yet: run {self.PROGRAM} "
+                                              "local setup\n"))
+            _code, out, _err = self.run_local("setup", "--no-login-start")
+            self.assertIn(f"when a tool connected to it needs it: {self.PROGRAM} local start.\n", out)
+            _code, out, _err = self.run_local("stop")
+            self.assertIn(f"It starts again with: {self.PROGRAM} local start.\n", out)
+        self.run_local("start")                                             # and short where the PATH finds it
+        _code, out, _err = self.run_local("stop")
+        self.assertIn("It starts again with: chronicle local start.\n", out)
+
+    def test_the_lines_cloud_setup_gives_name_it_too(self):
+        elsewhere = self.home / "another store"
+        with self.not_on_the_path():
+            self.assertEqual(local.command_line(elsewhere, "cloud", "setup", "--host", "fly"),
+                             extras.typed([self.PROGRAM, "cloud", "setup", "--host", "fly", "--store", str(elsewhere)]))
+        self.assertEqual(local.command_line(elsewhere, "cloud", "setup"),
+                         extras.typed(["chronicle", "cloud", "setup", "--store", str(elsewhere)]))
+
+    def test_a_path_with_a_space_in_it_stays_one_word(self):
+        program = str(Path("/Users/First Last/.chronicle/program/bin/chronicle"))
+        with self.not_on_the_path(program):
+            self.assertEqual(extras.program(), extras.typed([program]))
+            self.assertNotEqual(extras.program(), program)                  # quoted for this computer's shell
+            code, _out, err = self.run_local("start")
+        self.assertIn(f"run {extras.typed([program])} local setup\n", err)
+
+    def test_what_a_tool_and_a_hook_are_told(self):
+        with self.not_on_the_path():
+            self.assertEqual(bridge.not_set_up(),
+                             f"Chronicle is not set up on this computer yet. Run: {self.PROGRAM} local setup, or "
+                             f"{self.PROGRAM} cloud setup to connect to your Chronicle in the cloud")
+            self.assertTrue(bridge.removed_tools().endswith(f"set it up again: {self.PROGRAM} local setup"))
+            self.assertTrue(bridge.removed_cloud_tools().endswith(
+                f"run this in your own terminal: {self.PROGRAM} cloud setup"))
+        self.assertTrue(bridge.removed_tools().endswith("set it up again: chronicle local setup"))
+
+    def test_the_page_for_a_link_that_does_not_work(self):
+        with self.not_on_the_path():
+            page = signin.refused_page()
+        self.assertIn(f"<p>For a new one, run: <code>{self.PROGRAM} local open</code></p>", page)
+        self.assertIn(f"run <code>{self.PROGRAM} local stop</code> and then <code>{self.PROGRAM} local start</code>.",
+                      page)
+        with mock.patch.object(signin, "program", lambda: '& "C:\\Users\\First Last\\chronicle.exe"'):
+            page = signin.refused_page()                                    # PowerShell's line, safe in a page
+        self.assertIn("<code>&amp; &quot;C:\\Users\\First Last\\chronicle.exe&quot; local open</code>", page)
+        self.assertIn("<code>chronicle local open</code>", signin.refused_page())
+
+    def test_what_the_settings_say(self):
+        with self.not_on_the_path():
+            self.assertEqual(config.switched_off_words(), f"switched off with {self.PROGRAM} provider none, which "
+                             "wins over the CHRONICLE_PROVIDER the environment sets")
+            with self.assertRaises(config.ConfigError) as refused:
+                config.load({"CHRONICLE_STORE_PATH": str(self.store)})
+            self.assertTrue(str(refused.exception).endswith(f"generate one with: {self.PROGRAM} token"))
+        with self.assertRaises(config.ConfigError) as refused:
+            config.load({"CHRONICLE_STORE_PATH": str(self.store)})
+        self.assertTrue(str(refused.exception).endswith("generate one with: chronicle token"))
 
 
 class RemovedTests(LocalCase):

@@ -9,3 +9,7 @@
 # never changes a line ending in any of them, on any system: the brand art and the license texts come out of a
 # checkout byte for byte as they went in.
 src/parsica_chronicle/static/** -text
+
+# What the suite keeps of each release was written by that release's own code (tools/release_fixture.py). It comes
+# out of a checkout as it was written, on any system.
+tests/releases/** text eol=lf

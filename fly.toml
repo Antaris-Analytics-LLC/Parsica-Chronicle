@@ -1,7 +1,8 @@
 # Chronicle on Fly.io: one machine, built from the Dockerfile in this repository, and the volume its store lives on.
 # chronicle cloud setup makes the app, the volume and the token for you, and deploys with a copy of this file kept in
-# your store folder, your app's name and region filled in. docs/cloud.md, under "Set it up on Fly.io", walks through
-# it. Nothing here is a secret: the token is made on your own computer and kept as a secret of your Fly.io account.
+# your store folder, your app's name and region filled in. docs/testers-fly.md, under "Set it up on Fly.io", walks
+# through it. Nothing here is a secret: the token is made on your own computer and kept as a secret of your Fly.io
+# account.
 
 [build]
   dockerfile = "Dockerfile"

@@ -32,15 +32,17 @@ from __future__ import annotations
 from typing import Any
 
 from . import mirror
+from .extras import program
 from .store import Store, short_session
 
 TO_READ = "to read"
+# {program} stands for the program as this computer finds it (extras.program): report puts it in as it says the line.
 STATES = (
     (TO_READ, "to read: read before with the middle left out"),
     ("queued", "queued: a reading of the middle already waits"),
     ("read", "read: the middle was read by an earlier run"),
     ("whole", "read whole: nothing was left out"),
-    ("for redo", "never read, a failed job covers it: chronicle redo queues its stretch again, read whole"),
+    ("for redo", "never read, a failed job covers it: {program} redo queues its stretch again, read whole"),
     ("waiting", "never read yet: its job waits, or its stretch has not closed; it is read whole then"),
     ("never read", "never read, and no job is left for it"),
     ("ingest off", "left alone: the session has ingest off"),
@@ -102,7 +104,8 @@ def report(items: list[dict[str, Any]], *, limit: int = mirror.TURN_CHARS) -> li
     for state, words in STATES:
         found = [item for item in items if item["state"] == state]
         if found:
-            lines.append(f"  {len(found)} {words}: {sum(item['unread'] for item in found):,} characters")
+            lines.append(f"  {len(found)} {words.format(program=program())}: "
+                         f"{sum(item['unread'] for item in found):,} characters")
     for item in items:
         if item["state"] == TO_READ:
             lines.append(f"    {short_session(item['session'])} turn {item['n']}  {str(item['created_at'])[:10]}  "

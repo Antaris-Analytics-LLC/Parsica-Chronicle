@@ -4,4 +4,4 @@ One Python service, one SQLite file, nine MCP tools. Sessions on any of the five
 same journal, so the next one picks up where the last one stopped. See README.md.
 """
 
-__version__ = "1.0.0b1"
+__version__ = "1.0.0b2"
