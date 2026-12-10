@@ -41,6 +41,7 @@ ALLOWED = (
     "fly.toml",                                         # what Fly.io deploys, with the guided command's copy of it
     "deploy/requirements.txt",                          # the container's packages, each pinned with its hashes
     ".claude-plugin/plugin.json",                       # the Claude Code plugin: its manifest, hooks and skill
+    ".claude-plugin/marketplace.json",                  # and Claude Code's list of it, this repository
     "hooks/hooks.json", "hooks/*.sh",
     "skills/*/SKILL.md", "skills/*/*.py",
     "plugin.json",                                      # the Codex plugin: its manifest, in OpenAI's portable form
@@ -48,10 +49,13 @@ ALLOWED = (
 
     "src/parsica_chronicle/*.py",
     "src/parsica_chronicle/engine/*.py",
-    "src/parsica_chronicle/static/brand/*.svg",         # the wordmark, the mark and the icon the pages show
+    "src/parsica_chronicle/static/brand/*.svg",         # Chronicle's brand marks
     "src/parsica_chronicle/static/fonts/*-OFL.txt",     # each font's license, beside it
     "src/parsica_chronicle/static/fonts/*.woff2",       # the pages' fonts (BINARY below)
     "tests/*.py",
+    # What the suite keeps of each release, made by that release's own code (tools/release_fixture.py): its store
+    # as text, its settings file, and what the folder holds. No key is in them: a store keeps only hashes.
+    "tests/releases/*/store.sql", "tests/releases/*/settings.json", "tests/releases/*/fixture.json",
     "tools/*.py",
 )
 

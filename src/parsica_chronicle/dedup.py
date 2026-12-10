@@ -36,6 +36,11 @@ PREVIEW = 200
 NO_KEY = "no API key: the sample was not labeled"
 BACKGROUND_OFF = "the background work is off (CHRONICLE_PROVIDER is not set): the sample was not labeled"
 
+
+def background_off(why: str | None = None) -> str:
+    """The note of a sample not labeled because the background work is off, with why it is (Config.why_off)."""
+    return BACKGROUND_OFF if why is None else f"the background work is off ({why}): the sample was not labeled"
+
 LABEL_SYSTEM = (
     "You compare two memory records from the same subject of one person's store, A written first and B later. "
     "Say which of three things B is:\n"
@@ -187,15 +192,16 @@ def _brief(record: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def report(store: Store, *, floor: float = FLOOR, sample_size: int = SAMPLE, seed: int = 1,
-           links: Sequence[Link] = ()) -> dict[str, Any]:
+           links: Sequence[Link] = (), why_off: str | None = None) -> dict[str, Any]:
     """The whole report as data: the pairs in their bands, the counts, and the sample, labeled by the first of
-    *links* (the background work's chain) when there is one with a key; else listed unlabeled, with a note."""
+    *links* (the background work's chain) when there is one with a key; else listed unlabeled, with a note.
+    *why_off* is why the background work is off, for that note (Config.why_off)."""
     found = pairs(store, floor=floor)
     picked = sample(found, sample_size, seed=seed)
     link = links[0] if links else None
     note = None
     if link is None:
-        note = BACKGROUND_OFF
+        note = background_off(why_off)
     elif not link.ring.configured:
         note = NO_KEY
     if picked and note is None:

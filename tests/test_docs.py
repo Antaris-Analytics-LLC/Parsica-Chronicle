@@ -1,23 +1,29 @@
 """The README and the documents beside it in docs/: every link between them reaches a file that is there and a
-heading in it, and the README's index names every document and every section of each. Each section that chronicle's
-messages and the setup skill send a person to is a heading of the document they name. Each line of the testers'
-guide that runs the setup tool with python3 says what to type on Windows. The README's version line names the
-package's version, and says it is a beta while it is one. Nothing is fetched: links to other sites are left to their
-sites."""
+heading in it, and the index, docs/index.md, which the README links, names every document and every section of each.
+Each section that chronicle's messages and the setup skill send a person to is a heading of the document they name.
+The section cloud setup names for Render's steps, and each one the comments in fly.toml, render.yaml and the
+Dockerfile name, holds words from the steps they mean. Each line of the testers' guide that runs the setup tool with
+python3 says what to type on Windows. The README's version line names the package's version, and says it is a beta
+while it is one. Nothing is fetched: links to other sites are left to their sites."""
 
 from __future__ import annotations
 
 import ast
+import io
 import re
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 import parsica_chronicle
+from parsica_chronicle import remote
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = [ROOT / "README.md"] + sorted((ROOT / "docs").glob("*.md"))
 LINK = re.compile(r"\]\(([^)\s]+)\)")                       # the target of [text](target), its text on any line
-UNINDEXED = "<!-- not indexed -->"         # a document in docs/ whose first line is this is not one of the README's
+INDEX = ROOT / "docs" / "index.md"                         # the index of every document, which the README links
+UNINDEXED = "<!-- not indexed -->"         # a document in docs/ whose first line is this is not one of the index's
 
 
 def outside_code(path: Path) -> str:
@@ -64,18 +70,19 @@ class LinkTests(unittest.TestCase):
                 checked += 1
         self.assertGreater(checked, 100)              # 160 today: the index, the short lines and the links in the text
 
-    def test_the_readme_indexes_every_document_and_every_section_of_each(self):
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    def test_the_index_names_every_document_and_every_section_of_each(self):
+        self.assertIn("](docs/index.md)", (ROOT / "README.md").read_text(encoding="utf-8"))
+        index = INDEX.read_text(encoding="utf-8")
         for path in FILES[1:]:
-            if path.read_text(encoding="utf-8").split("\n", 1)[0].strip() == UNINDEXED:
+            if path == INDEX or path.read_text(encoding="utf-8").split("\n", 1)[0].strip() == UNINDEXED:
                 continue
-            name = f"docs/{path.name}"
+            name = path.name                                    # the index is in docs/, beside each document
             with self.subTest(document=name):
-                self.assertIn(f"]({name})", readme)
+                self.assertIn(f"]({name})", index)
             for level, text, slug in headings(path):
                 if level in (2, 3):
                     with self.subTest(document=name, section=text):
-                        self.assertIn(f"[{text}]({name}#{slug})", readme)
+                        self.assertIn(f"[{text}]({name}#{slug})", index)
 
 
 
@@ -85,6 +92,26 @@ SKILLS = sorted((ROOT / "skills").glob("*/SKILL.md"))
 NAMED = re.compile(r"docs/([\w-]+\.md)")                     # a document, by its path in the repository
 QUOTED = re.compile(r'"([^"]{2,80})"')                         # a name in quotes
 SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"(])")            # where one sentence ends and the next begins
+
+
+def section(path: Path, name: str) -> str:
+    """The text under the heading *name* of a Markdown file, up to the next heading of its level or above, on one
+    line. A line of a fenced code block is never read as a heading."""
+    lines, fenced, level, kept = path.read_text(encoding="utf-8").split("\n"), False, None, []
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        heading = None if fenced else re.match(r"^(#{1,6}) (.+?)\s*$", line)
+        if level is None:
+            if heading and heading.group(2) == name:
+                level = len(heading.group(1))
+        elif heading and len(heading.group(1)) <= level:
+            break
+        else:
+            kept.append(line)
+    if level is None:
+        raise AssertionError(f"{path.name} has no heading {name!r}")
+    return " ".join(" ".join(kept).split())
 
 
 def strings(path: Path) -> list[str]:
@@ -122,7 +149,40 @@ class SectionNameTests(unittest.TestCase):
                     with self.subTest(file=path.name, section=name):
                         self.assertIn(name, titles)
                     checked.add((path.name, name))
-        self.assertGreater(len(checked), 5)   # 7 today: the four chronicle prints, a docstring, two in the skill
+        self.assertGreater(len(checked), 5)   # 10 today: 7 in the program's modules, 3 in the skill
+
+    def test_the_sections_setup_and_the_config_files_point_to_hold_the_steps(self):
+        """Cloud setup prints Render's steps with the section that walks through them, and the comments at the top of
+        fly.toml, render.yaml and the Dockerfile name the sections that have theirs. docs/cloud.md keeps sections that
+        no longer hold those steps and point on to other pages, so a heading of the right name alone would pass there:
+        the section each one names holds words from the steps it means, and for Render, words that setup prints."""
+        out = io.StringIO()
+        with mock.patch.object(remote, "release_repository", return_value=None), redirect_stdout(out):
+            remote._host_steps()
+        render = re.search(r'"([^"]+)" in docs/([\w-]+\.md) walks through', out.getvalue())
+        self.assertIsNotNone(render, "cloud setup's Render steps name no section of a document")
+        # what setup prints for each of Render's steps: its button, Live, the token, Auto Sync
+        render_steps = ("Deploy Blueprint", "says Live", "CHRONICLE_TOKENS", "Auto Sync")
+        for said in render_steps:
+            with self.subTest(printed=said):
+                self.assertIn(said, out.getvalue())
+        pointers = [("cloud setup", render.group(2), render.group(1), render_steps)]
+        # what each section a comment names has to hold, in the order the comment names them
+        wanted = {"fly.toml": [('"Make a new one?"', "a name and a region")],   # what setup asks, then asks for
+                  "render.yaml": [("Deploy to Render", "Deploy Blueprint"),       # the button in the README
+                                  ("empty repository", "git push", "Deploy Blueprint")],  # a copy, by New Blueprint
+                  "Dockerfile": [("docker volume create", "chronicle token", "CHRONICLE_HOST")]}  # after build, run
+        for name, steps in wanted.items():
+            lines = (ROOT / name).read_text(encoding="utf-8").split("\n")
+            comment = " ".join(line.lstrip("#").strip() for line in lines if line.startswith("#"))
+            named = re.findall(r'docs/([\w-]+\.md), under "([^"]+)"', comment)
+            self.assertEqual(len(named), len(steps), f"the sections {name}'s comment names: {named}")
+            pointers += [(name, document, heading, words) for (document, heading), words in zip(named, steps)]
+        for source, document, heading, words in pointers:
+            held = section(ROOT / "docs" / document, heading)
+            for said in words:
+                with self.subTest(source=source, document=document, section=heading, said=said):
+                    self.assertIn(said, held)
 
 
 class TestersGuideTests(unittest.TestCase):

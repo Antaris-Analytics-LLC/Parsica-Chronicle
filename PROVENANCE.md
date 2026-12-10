@@ -37,9 +37,9 @@ where each part comes from.
   Mono, each under the SIL Open Font License 1.1, whose text sits beside it. They are the Latin and
   Latin Extended files Google Fonts serves, unchanged, and the pages load them from the service
   itself, never from elsewhere.
-- **The Chronicle wordmark, mark and icon** in `src/parsica_chronicle/static/brand/` are marks of the
-  copyright holder named in `NOTICE`. The Apache License does not grant the use of them as marks (its
-  section 6).
+- **The Chronicle wordmark, mark, icon and banner** in `src/parsica_chronicle/static/brand/` are marks
+  of the copyright holder named in `NOTICE`. The Apache License does not grant the use of them as marks
+  (its section 6).
 
 ### Every file, by its checksum
 
@@ -65,6 +65,7 @@ byte.
 | `brand/chronicle-mark.svg` | `4dc6dd9c0dc5e0de8d0c27c29feb69522a0288892f3917112ecd1ad266cca662` | The copyright holder's brand art, as supplied, unchanged | The first |
 | `brand/chronicle-mark-small.svg` | `ea5f82e1e57fad8cb07c6d3b40d29b130e69ff9f6246df5258b74bfcb979ca4d` | The copyright holder's brand art, as supplied, unchanged | The first |
 | `brand/chronicle-icon.svg` | `23d86a1b494534d036435ea14deb5731fcbab2dccee9d3e8fc81a857c7886f98` | The copyright holder's brand art, as supplied, unchanged | The first |
+| `brand/chronicle-banner.svg` | `0236f71ce39b3d4c257373be4961940b7f158a1f24a550e220aac91db9b7f209` | The copyright holder's brand art, as supplied, unchanged | The first |
 
 ## Data
 

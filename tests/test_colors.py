@@ -410,7 +410,7 @@ class ToolTests(ColorCase):
         self.assertIs(HANDLERS["subject_color"], __import__("parsica_chronicle.tools", fromlist=["x"]).subject_color)
         for background in (False, True):
             self.assertIn("subject_color", instructions(background))
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        readme = (ROOT / "docs" / "features-details.md").read_text(encoding="utf-8")
         table = readme.split("## The eleven tools", 1)[1].split("\n\n", 2)[1]
         self.assertEqual(re.findall(r"^\| `([a-z_]+)` \|", table, re.M), [spec["name"] for spec in TOOL_SPECS])
 
@@ -450,7 +450,7 @@ class DocsTests(unittest.TestCase):
     def test_the_readme_and_the_document_name_the_colors_and_how_to_ask(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn('"Color website green."', readme)
-        features = (ROOT / "docs" / "features.md").read_text(encoding="utf-8")
+        features = (ROOT / "docs" / "features-details.md").read_text(encoding="utf-8")
         section = features.split("## Subject colors", 1)[1].split("\n## ", 1)[0]
         for name, plain in PLAIN.items():
             self.assertIn(f"| `{name}` | {plain} |", section)

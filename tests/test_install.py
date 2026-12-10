@@ -20,6 +20,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from parsica_chronicle import extras
 from parsica_chronicle.__main__ import main
 from parsica_chronicle.llm import sdk_missing
 from parsica_chronicle.providers import PROVIDERS
@@ -31,8 +32,10 @@ from helpers import BACKGROUND, TOKEN, bare_env, make_ctx, ok, open_session, tem
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
 EXTRAS = PROJECT["optional-dependencies"]
-ANTHROPIC_MISSING = 'the anthropic package is not installed (pip install "parsica-chronicle[anthropic]")'
-OPENAI_MISSING = 'the openai package is not installed (pip install "parsica-chronicle[openai]")'
+# What a missing SDK is told as, with the line that installs its extra on this computer (tests/test_extras.py
+# holds the words themselves, and that they name no package index).
+ANTHROPIC_MISSING = extras.not_installed("anthropic")
+OPENAI_MISSING = extras.not_installed("openai")
 
 logging.getLogger("parsica_chronicle.worker").addHandler(logging.NullHandler())
 logging.getLogger("parsica_chronicle.worker").propagate = False

@@ -4,7 +4,8 @@
     import     seed the store from one or more memory export JSON files
     stats      print the store's counts, the refs metric, the enrichment backlog and API usage as JSON
     enrich     --check, --compare or --backfill: the enrichment models, side by side or over the store
-               (only with the background work on: CHRONICLE_PROVIDER names the API)
+               (only with the background work on: CHRONICLE_PROVIDER names the API). --check asks the
+               main model alone; --check --fallbacks asks every model in the chain, each a paid call
     archive    move Claude Code turns older than 14 days to turns_archive (nightly timer)
     links      backfill: hold every record to the link rule, oldest first, and propose its links (free)
     rebuild    rebuild the FTS5 indexes from the tables
@@ -60,18 +61,32 @@ import secrets  # noqa: E402
 from typing import Any, Callable  # noqa: E402
 
 from . import __version__, backup, bridge, claudecode, clients, cloud, codex, commands, local  # noqa: E402
-from .config import ConfigError, load  # noqa: E402
+from .config import STORE_HELP, ConfigError, for_command, load  # noqa: E402
+from .extras import program  # noqa: E402
 
 
-def _config(args: argparse.Namespace, *, need_tokens: bool):
-    env = dict(os.environ)
-    if getattr(args, "store", None):
-        env["CHRONICLE_STORE_PATH"] = args.store
-    return load(env, need_tokens=need_tokens)
+def _config(args: argparse.Namespace, *, need_tokens: bool, usual: bool = True):
+    """A command's configuration. Given no --store it uses CHRONICLE_STORE_PATH, else the usual folder in the home
+    folder where a Chronicle is there (config.for_command). The service asks with usual=False: for it the variable
+    has no default on purpose."""
+    return load(for_command(args, usual=usual), need_tokens=need_tokens)
+
+
+# What --run says where no folder was named. It works a store's queue in this process, which is for a copy where
+# no service runs, and the usual folder is where a service on this computer runs.
+RUN_NAMES_ITS_FOLDER = ("--run works the queue in this process, for a restored copy where no service runs, so it is "
+                        "never given the usual folder, where a service may be running. Name the copy's folder with "
+                        "--store, or set CHRONICLE_STORE_PATH")
+
+
+def _run_without_a_folder(args: argparse.Namespace) -> bool:
+    """Whether --run was given with no store folder named, on the command line or in the environment."""
+    return bool(args.run) and not args.store and not os.environ.get("CHRONICLE_STORE_PATH", "").strip()
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
-    _config(args, need_tokens=True)  # fail here, with the reason, rather than inside uvicorn
+    # Fail here, with the reason, rather than inside uvicorn. The service is never given the usual folder.
+    _config(args, need_tokens=True, usual=False)
     import uvicorn
 
     uvicorn.run("parsica_chronicle.asgi:app", host=args.host, port=args.port, log_level="info", proxy_headers=True,
@@ -125,15 +140,28 @@ def cmd_enrich(args: argparse.Namespace) -> int:
     config = _config(args, need_tokens=False)
     if not config.background:
         names = ", ".join(name for name in PROVIDERS if name != "none")
+        if config.switched_off:         # the variable is set: a saved none switched it off, and wins over it
+            print(f"chronicle: the background work is off ({config.why_off}), so no model is called and nothing "
+                  f"is queued. To use this command, switch it on again: {program()} provider NAME ({names}). The "
+                  "provider the environment names is then the one that runs.", file=sys.stderr)
+            return 2
         print("chronicle: the background work is off, so no model is called and nothing is queued. To use this "
               f"command, set CHRONICLE_PROVIDER to the provider it should call ({names}) and give it that "
               "provider's key.", file=sys.stderr)
         return 2
     main = config.endpoints[0]
     rates = {config.model: config.price} if config.price else {}       # the price settings are the main model's
-    # --models names models on the main provider. Without it, the check asks every model in the chain, each
-    # through its own provider, and the compare runs the main provider's.
+    # --models names models on the main provider. Without it, the check asks the main model alone, since every
+    # model asked is a paid call: --fallbacks has it ask every model in the chain, each through its own provider.
+    # The compare runs the main provider's.
     named = _names(args.models)
+    if args.fallbacks and not args.check:
+        print("chronicle: --fallbacks goes with --check: it has the check ask every fallback too", file=sys.stderr)
+        return 2
+    if args.fallbacks and named:
+        print("chronicle: give --models or --fallbacks, not both: --models names the models the check asks, and "
+              "--fallbacks has it ask the chain that is set", file=sys.stderr)
+        return 2
 
     if args.backfill:
         store = Store(config.db_path)
@@ -167,11 +195,12 @@ def cmd_enrich(args: argparse.Namespace) -> int:
 
     if args.check:
         rows: list[dict] = []
+        asked = config.chain if args.fallbacks else config.chain[:1]
         for endpoint in config.endpoints:
             if named:
                 targets = [Target(main.provider, name) for name in named] if endpoint is main else []
             else:
-                targets = [target for target in config.chain if target.provider == endpoint.provider]
+                targets = [target for target in asked if target.provider == endpoint.provider]
             if not targets:
                 continue
             if not endpoint.keys:
@@ -187,6 +216,11 @@ def cmd_enrich(args: argparse.Namespace) -> int:
             cost = "" if row.get("cost_usd") is None else f", ${row['cost_usd']:.5f}"
             detail = f" ({row['detail']})" if row.get("detail") else ""
             print(f"{row['model']}: {row['outcome']}{detail}  {tokens}{cost}  {row['seconds']}s")
+        left = [] if named else [config.label(target) for target in config.chain if target not in asked]
+        if left:
+            fallbacks = "fallback was" if len(left) == 1 else "fallbacks were"
+            print(f"Only the main model was asked. The {fallbacks} not: {', '.join(left)}. To ask every one, each a "
+                  f"paid call: {program()} enrich --check --fallbacks")
         return 0 if all(r["outcome"] == "ok" for r in rows) else 1
 
     models = named or tuple(target.model for target in config.chain if target.provider == main.provider)
@@ -245,8 +279,7 @@ def cmd_links(args: argparse.Namespace) -> int:
         kinds = ", ".join(f"{sum(link['kind'] == kind for link in waiting)} {kind}" for kind in linkcheck.CHECKED_KINDS)
         print(f"{len(waiting)} links the rule proposed await the model's check ({kinds}).")
         if not config.background:
-            print("The background work is off (CHRONICLE_PROVIDER is not set), so no model checks them. "
-                  "Nothing was queued.")
+            print(f"The background work is off ({config.why_off}), so no model checks them. Nothing was queued.")
             return 0 if args.dry_run else 2
         dollars = cost_usd(config.model, len(waiting) * linkcheck.TOKENS_IN, len(waiting) * linkcheck.TOKENS_OUT,
                            rate=config.price, provider=config.provider)
@@ -326,6 +359,9 @@ def cmd_reread(args: argparse.Namespace) -> int:
     from . import redo, reread
     from .store import READINGS_ON, Store
 
+    if _run_without_a_folder(args):
+        print(f"chronicle: {RUN_NAMES_ITS_FOLDER}", file=sys.stderr)
+        return 2
     config = _config(args, need_tokens=False)
     if not config.db_path.exists():
         print(f"chronicle: no store at {config.db_path}", file=sys.stderr)   # never create one by re-reading
@@ -338,7 +374,7 @@ def cmd_reread(args: argparse.Namespace) -> int:
         return 0
     if not READINGS_ON.get("middle"):
         print("The re-read is not switched on in this version: nothing was queued, and no setting or option turns "
-              "it on. The list above is what it will read. chronicle reread --dry-run prints the same list.")
+              f"it on. The list above is what it will read. {program()} reread --dry-run prints the same list.")
         return 0
     if not any(item["state"] == reread.TO_READ for item in items):
         return 0
@@ -352,7 +388,7 @@ def cmd_reread(args: argparse.Namespace) -> int:
         if config.background:
             print("The service's worker takes them; /health shows them go, under ingest as middles_read.")
         else:
-            print("The background work is off (CHRONICLE_PROVIDER is not set), so nothing reads them until it is on.")
+            print(f"The background work is off ({config.why_off}), so nothing reads them until it is on.")
         return 0
     outcome = redo.run(store, config)
     print(f"ran {outcome['ran']} job(s) in this process; {outcome['left']} left queued")
@@ -367,6 +403,9 @@ def cmd_redo(args: argparse.Namespace) -> int:
     from . import redo
     from .store import Store
 
+    if _run_without_a_folder(args):
+        print(f"chronicle: {RUN_NAMES_ITS_FOLDER}", file=sys.stderr)
+        return 2
     config = _config(args, need_tokens=False)
     if not config.db_path.exists():
         print(f"chronicle: no store at {config.db_path}", file=sys.stderr)   # never create one by redoing
@@ -386,7 +425,7 @@ def cmd_redo(args: argparse.Namespace) -> int:
         if config.background:
             print("The service's worker takes them; /health shows them go, and each that lands clears its failed job.")
         else:
-            print("The background work is off (CHRONICLE_PROVIDER is not set), so nothing runs them until it is on.")
+            print(f"The background work is off ({config.why_off}), so nothing runs them until it is on.")
         return 0
     outcome = redo.run(store, config)
     print(f"ran {outcome['ran']} job(s) in this process; {outcome['left']} left queued"
@@ -428,7 +467,7 @@ def cmd_dedup(args: argparse.Namespace) -> int:
         return 2
     store = Store(config.db_path)
     data = dedup.report(store, floor=args.floor, sample_size=args.sample, seed=args.seed,
-                        links=chain_links(config)[:1])
+                        links=chain_links(config)[:1], why_off=config.why_off)
     now = datetime.now(timezone.utc)
     md_path, json_path = dedup.write_report(data, args.out or config.store_path / "dedup",
                                             now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y-%m-%d %H:%M UTC"))
@@ -447,7 +486,9 @@ def cmd_dedup(args: argparse.Namespace) -> int:
 
 
 def cmd_oauth(args: argparse.Namespace) -> int:
-    """oauth list: every client and every grant, with its live tokens and its use; oauth revoke <grant>: the grant
+    """oauth list: every client and every grant, with its live tokens and its use, and for each grant whether it is
+    active, and when it ends unless it is used, or ended, with when and why (oauth.state; the rule read is the one
+    the service kept, and the listing ends nothing itself); oauth revoke <grant>: the grant
     is marked revoked and its tokens stop opening /mcp. Nothing printed is a secret: the store holds hashes. Nothing
     a client wrote is printed as given: its name and each of its redirect addresses are shown visibly (visible()),
     so each client and each grant stays on a line of its own and no escape sequence reaches the terminal."""
@@ -459,13 +500,14 @@ def cmd_oauth(args: argparse.Namespace) -> int:
     if args.action == "list":
         clients = oauth.clients(store)
         grants = oauth.grants(store)
+        rule = oauth.idle_rule(store)
         print(f"{len(clients)} client(s), {len(grants)} grant(s)")
         for c in clients:
             name = visible(c["name"]) if c["name"] else "unnamed"
             print(f"client {c['id']}  {name}  {c['auth_method']}  registered {c['created_at']}"
                   f"  redirects {', '.join(visible(uri) for uri in c['redirect_uris'])}")
         for g in grants:
-            state = f"revoked {g['revoked_at']} by {g['revoked_by']}" if g["revoked_at"] else "active"
+            state = oauth.state(g, rule)
             name = visible(g["client_name"]) if g["client_name"] else "unnamed"
             print(f"grant {g['id']}  client {g['client_id']} ({name})  approved {g['approved_at']}"
                   f"  {state}  live tokens: {g['live_access']} access, {g['live_refresh']} refresh"
@@ -505,26 +547,30 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("serve", help="run the service")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
-    p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH")
+    p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH, which the service needs: it has no default")
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("import", help="seed the store from memory export JSON files")
     p.add_argument("files", nargs="+")
-    p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH")
+    p.add_argument("--store", help=STORE_HELP)
     p.set_defaults(func=cmd_import)
 
     p = sub.add_parser("stats", help="print store counts")
     p.add_argument("--days", type=int, default=7, help="days of API usage to show (default 7)")
-    p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH")
+    p.add_argument("--store", help=STORE_HELP)
     p.set_defaults(func=cmd_stats)
 
     p = sub.add_parser("enrich", help="check the models, compare them, or queue the backfill")
     mode = p.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--check", action="store_true", help="one harmless note to each model")
+    mode.add_argument("--check", action="store_true",
+                      help="one harmless note to the main model, a paid call; --fallbacks adds the fallbacks")
     mode.add_argument("--compare", action="store_true", help="each model on the same sample, written side by side")
     mode.add_argument("--backfill", action="store_true",
                       help="queue every entry never enriched, or enriched with another model or prompt version")
-    p.add_argument("--models", help="models on the main provider, comma separated; default the configured chain")
+    p.add_argument("--fallbacks", action="store_true",
+                   help="check: ask every fallback too, each a paid call; without it only the main model is asked")
+    p.add_argument("--models", help="models on the main provider, comma separated; the check asks these in place "
+                                    "of the main model, and the compare runs these in place of the configured chain")
     p.add_argument("--sample", type=int, default=24, help="entries in the compare (default 24)")
     p.add_argument("--subjects", help="subjects the compare must include, comma separated")
     p.add_argument("--seed", type=int, default=1, help="the same seed picks the same sample")
@@ -532,16 +578,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--retry-failed", action="store_true",
                    help="backfill: include entries whose last job failed")
     p.add_argument("--dry-run", action="store_true", help="backfill: count, queue nothing")
-    p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH")
+    p.add_argument("--store", help=STORE_HELP)
     p.set_defaults(func=cmd_enrich)
 
     p = sub.add_parser("rebuild", help="rebuild the FTS5 indexes")
-    p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH")
+    p.add_argument("--store", help=STORE_HELP)
     p.set_defaults(func=cmd_rebuild)
 
     p = sub.add_parser("archive", help="move turns older than N days to turns_archive")
     p.add_argument("--days", type=int, default=14)
-    p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH")
+    p.add_argument("--store", help=STORE_HELP)
     p.set_defaults(func=cmd_archive)
 
     p = sub.add_parser("links", help="propose the rule's links among the records already stored (free), or queue "
@@ -555,7 +601,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", choices=["backfill", "check"])
     p.add_argument("--dry-run", action="store_true",
                    help="backfill: count what would be proposed; check: count and estimate; write nothing")
-    p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH")
+    p.add_argument("--store", help=STORE_HELP)
     p.set_defaults(func=cmd_links)
 
     p = sub.add_parser("token", help="print a fresh token")
@@ -564,7 +610,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("oauth", help="list the OAuth door's clients and grants, or revoke a grant")
     p.add_argument("action", choices=["list", "revoke"])
     p.add_argument("grant", nargs="?", help="revoke: the grant id, g_..., as oauth list shows it")
-    p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH")
+    p.add_argument("--store", help=STORE_HELP)
     p.set_defaults(func=cmd_oauth)
 
     p = sub.add_parser("jobs", help="failed: list the failed jobs with their clear marks; clear: mark them cleared by hand")
@@ -573,14 +619,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--all", action="store_true", help="clear: every failed job not yet cleared")
     p.add_argument("--reason", help="clear: why, kept on each row")
     p.add_argument("--limit", type=int, default=20, help="failed: how many to show (default 20)")
-    p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH")
+    p.add_argument("--store", help=STORE_HELP)
     p.set_defaults(func=cmd_jobs)
 
     p = sub.add_parser("redo", help="queue the failed checkpoint and ingest jobs again (--dry-run lists, --run works them here)")
     p.add_argument("--dry-run", action="store_true", help="list the failed stretches with their sizes; queue nothing")
     p.add_argument("--run", action="store_true",
-                   help="work the queue in this process, for a restored copy where no service runs")
-    p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH")
+                   help="work the queue in this process, for a restored copy where no service runs; it needs "
+                        "the copy's folder named, with --store or CHRONICLE_STORE_PATH")
+    p.add_argument("--store", help=STORE_HELP)
     p.set_defaults(func=cmd_redo)
 
     p = sub.add_parser("reread", help="list the long turns whose middles older readings left out; reading them "
@@ -588,8 +635,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true", help="list the turns and the characters never read; queue nothing")
     p.add_argument("--run", action="store_true",
                    help="once the re-read is switched on: work the queue in this process, for a restored copy "
-                        "where no service runs. It switches nothing on")
-    p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH")
+                        "where no service runs; it needs the copy's folder named, with --store or "
+                        "CHRONICLE_STORE_PATH. It switches nothing on")
+    p.add_argument("--store", help=STORE_HELP)
     p.set_defaults(func=cmd_reread)
 
     p = sub.add_parser("dedup", help="the duplicates report: close pairs below the duplicate bar, read only")
@@ -599,7 +647,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sample", type=int, default=120, help="pairs the model labels (default 120)")
     p.add_argument("--seed", type=int, default=1, help="the same seed picks the same sample")
     p.add_argument("--out", help="folder for the report files (default: dedup/ in the store directory)")
-    p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH")
+    p.add_argument("--store", help=STORE_HELP)
     p.set_defaults(func=cmd_dedup)
 
     commands.add_parsers(sub)

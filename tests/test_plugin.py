@@ -25,7 +25,7 @@ from pathlib import Path
 from unittest import mock
 
 import parsica_chronicle
-from parsica_chronicle import backup, local
+from parsica_chronicle import backup, extras, fly, local, remote
 from parsica_chronicle.__main__ import main
 
 from helpers import bare_env, joined, like_a_private_folder
@@ -61,8 +61,56 @@ class ManifestTests(unittest.TestCase):
         self.assertNotIn("mcpServers", PLUGIN)
         self.assertFalse((ROOT / ".mcp.json").exists())
 
-    def test_the_plugin_list_is_kept_elsewhere(self):
-        self.assertFalse((ROOT / ".claude-plugin" / "marketplace.json").exists())   # one Parsica list for every plugin
+
+class ClaudeListTests(unittest.TestCase):
+    """Claude Code's list file, .claude-plugin/marketplace.json (Claude Code's marketplace reference): this
+    repository lists itself, as it does for Codex in .agents/plugins/marketplace.json, so that Claude Code adds the
+    repository by its name and keeps the plugin installed, where --plugin-dir loads it for one session."""
+
+    def setUp(self):
+        self.listed = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        self.codex = json.loads((ROOT / ".agents" / "plugins" / "marketplace.json").read_text(encoding="utf-8"))
+
+    def test_it_lists_this_plugin_alone_at_the_repositorys_root(self):
+        self.assertEqual(sorted(self.listed), ["description", "name", "owner", "plugins"])     # every key is one read
+        [entry] = self.listed["plugins"]
+        self.assertEqual(entry, {"name": PLUGIN["name"], "source": "./"})    # installed by the manifest's own name
+        self.assertEqual(self.listed["owner"], {"name": PLUGIN["author"]["name"]})
+        self.assertTrue(self.listed["description"].strip())
+
+    def test_its_name_is_the_codex_lists_and_one_claude_code_takes(self):
+        name = self.listed["name"]
+        self.assertEqual(name, self.codex["name"])
+        self.assertRegex(name, r"^[a-z0-9][a-z0-9._-]*$")                   # letters, digits, ., _ and -
+        self.assertNotIn("..", name)
+        for word in ("claude", "anthropic", "official", "inline", "builtin"):    # names Claude Code keeps or refuses
+            with self.subTest(word=word):
+                self.assertNotIn(word, name)
+
+    def test_the_plugin_comes_from_the_repository_it_was_added_from_and_nowhere_else(self):
+        """A path inside the repository: no package index, archive or other repository is named."""
+        [entry] = self.listed["plugins"]
+        source = entry["source"]
+        self.assertIsInstance(source, str)
+        self.assertTrue(source.startswith("./"))
+        self.assertNotIn("..", source)
+        self.assertEqual((ROOT / source).resolve(), ROOT)
+        self.assertTrue((ROOT / source / ".claude-plugin" / "plugin.json").is_file())
+
+    def test_the_version_is_the_manifests_alone(self):
+        """Claude Code hands a person a new copy of a plugin only when its version changes, and reads the version from
+        plugin.json before the list's entry. The list gives none, so the two can never disagree."""
+        [entry] = self.listed["plugins"]
+        for holder in (self.listed, self.listed.get("metadata", {}), entry):
+            self.assertNotIn("version", holder)
+        self.assertEqual(PLUGIN["version"], parsica_chronicle.__version__)
+
+    def test_the_tree_check_expects_it_and_no_other_file_beside_it(self):
+        spec = importlib.util.spec_from_file_location("check_tree", ROOT / "tools" / "check_tree.py")
+        check_tree = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check_tree)
+        self.assertTrue(check_tree.allowed(".claude-plugin/marketplace.json"))
+        self.assertFalse(check_tree.allowed(".claude-plugin/settings.json"))
 
 
 class CodexManifestTests(unittest.TestCase):
@@ -346,7 +394,8 @@ class Programs:
         self.platform = platform
         self.ran = []
         self.pythons = {}                   # a command, as a tuple -> what that Python says it is
-        self.on_path = set()                # the Pythons which() finds by name
+        self.on_path = set()                # the Pythons, and any other program, which() finds by name
+        self.in_folders = set()             # programs which_in() finds, each by its full path
         self.py_launcher = False            # Windows' py command
         self.program_version = (3, 13, 1)   # the Python a program folder made here says it is
         self.program_broken = False
@@ -408,6 +457,10 @@ class Programs:
             if Path(path).name == name:
                 return path
         return None
+
+    def which_in(self, name, folder):
+        path = str(Path(folder) / name)
+        return path if path in self.in_folders else None
 
     def run(self, argv, timeout=60):
         argv = [str(word) for word in argv]
@@ -500,6 +553,7 @@ class SetupCase(unittest.TestCase):
         self.running = ((3, 13, 1), True, "/usr/local/bin/python3.13")
         self.files = set()                                  # what exists() says is there, for finding Pythons
         for name, value in (("run", self.programs.run), ("which", self.programs.which),
+                            ("which_in", self.programs.which_in),
                             ("exists", lambda path: str(path) in self.files),
                             ("running_python", lambda: self.running), ("PLATFORM", self.platform)):
             patcher = mock.patch.object(setup_tool, name, value)
@@ -511,6 +565,7 @@ class SetupCase(unittest.TestCase):
         os.environ.pop("CHRONICLE_STORE_PATH", None)
         os.environ.pop("CODEX_HOME", None)                  # a Codex of this computer's own would be found by it
         os.environ.pop("CLAUDE_CONFIG_DIR", None)           # and so would a Claude Code's
+        os.environ.pop("FLYCTL_INSTALL", None)              # and Fly.io's installer may have set where fly lives
 
     def tool(self, *argv):
         with redirect_stdout(io.StringIO()) as out:
@@ -997,7 +1052,8 @@ class ClaudeHooksSetupTests(SetupCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.commands("hooks"), [["disconnect"]])
         self.assertIn("Claude hooks: settings.json: Chronicle's hooks were taken out.\n", out)
-        self.assertIn("The plugin itself is removed in Claude Code with /plugin, or in Codex with /plugins\n", out)
+        self.assertIn("The plugin itself is removed with claude plugin uninstall parsica-chronicle@parsica-chronicle, "
+                      "in a terminal, or in Codex with /plugins\n", out)
 
 
 class KeptAnswersTests(SetupCase):
@@ -1226,6 +1282,26 @@ class WindowsInstallTests(SetupCase):
         self.assertIn("\n  claude mcp add --scope user chronicle -- ", out)       # it begins with a word
         self.assertNotIn("& claude", out)
 
+    def test_a_windows_line_is_quoted_word_for_word_as_the_program_quotes_it(self):
+        """The setup tool stands alone, so it has PowerShell's rule a second time (extras.py has the first). The two
+        never differ: a home folder with an apostrophe, a comma, a dollar sign or a backquote in its name gets the
+        same line from both, and so does a plain one."""
+        self.assertEqual((setup_tool.PLAIN.pattern, setup_tool.SINGLE, setup_tool.DOUBLE),
+                         (extras._PLAIN.pattern, extras._SINGLE, extras._DOUBLE))
+        tail = "\\.chronicle\\program\\Scripts\\chronicle.exe"
+        for home in ("C:\\Users\\you", "C:\\Users\\Some One", "C:\\Users\\O'Brien", "C:\\Users\\Smith,John",
+                     "C:\\Users\\Ann $dev", "C:\\Users\\tick`s", "C:\\Users\\O'Brien $x", "C:\\Users\\R&D (new)"):
+            words = [home + tail, "cloud", "setup", "--store", home, "--code", home + "\\Parsica-Chronicle"]
+            with self.subTest(home=home):
+                self.assertEqual(setup_tool.join(words), extras.quoted(words, windows=True))
+                self.assertEqual(setup_tool.to_type(words), extras.typed(words, windows=True))
+                self.assertEqual(setup_tool.to_type(["claude", "mcp", "add", home]),
+                                 extras.typed(["claude", "mcp", "add", home], windows=True))
+        self.assertEqual(setup_tool.to_type(["C:\\Users\\Ann $dev" + tail, "local", "open"]),
+                         "& 'C:\\Users\\Ann $dev" + tail + "' local open")
+        self.assertEqual(setup_tool.to_type(["C:\\Users\\O'Brien" + tail, "local", "open"]),
+                         "& \"C:\\Users\\O'Brien" + tail + "\" local open")
+
     def test_the_cloud_line_to_type_has_the_call_operator_too(self):
         """The one line a Chronicle in the cloud leaves for the person's own terminal, from the same finding."""
         spaced = self.home / "Some One"
@@ -1348,6 +1424,13 @@ class RemoveTests(SetupCase):
         self.assertIn("Store:        %s was not touched.\n" % self.store, out)
 
 
+# What the tool says after the line for Fly.io. A second app at Fly.io is the person's money, so that line asks
+# before it makes one, and the tool says so first, and what to answer for a Chronicle that already runs.
+MAKES_A_NEW_ONE = ("Before it makes anything it asks \"Make a new one?\": a new Chronicle is a paid machine on your "
+                   "Fly.io account, and pressing Enter there makes nothing. If yours already runs, made from another "
+                   "computer, answer no: it then gives the line that connects this computer to yours.")
+
+
 class CloudInstallTests(SetupCase):
     """The setup tool for a Chronicle in the cloud: the program and the connections, no service on this computer,
     and the one line the person runs in their own terminal, where the token is pasted."""
@@ -1373,6 +1456,85 @@ class CloudInstallTests(SetupCase):
     def test_the_token_store_goes_on_the_terminal_line(self):
         _code, out = self.tool("install", "--cloud", "--token-store", "keychain")
         self.assertIn("cloud setup --token-store keychain --code ", out)
+
+    def test_with_no_host_named_the_line_asks_and_fly_io_is_said_first(self):
+        _code, out = self.tool("install", "--cloud")
+        self.assertNotIn("--host", out)
+        self.assertNotIn("Fly.io:", out)                                  # fly is looked for only when Fly.io was named
+        self.assertNotIn("Make a new one?", out)                          # this line asks whether one already runs
+        self.assertIn("It asks where your Chronicle runs. At Fly.io it makes it for you with Fly.io's own tool, and "
+                      "nothing is pasted. At Render it asks for its web address, then for its token at a hidden "
+                      "prompt, and checks both.\n", out)
+
+    def test_the_host_the_person_named_goes_on_the_terminal_line_which_then_never_asks_where(self):
+        chronicle = setup_tool.chronicle_command(self.store / "program")
+        code, out = self.tool("install", "--cloud", "--host", "fly")
+        self.assertEqual(code, 0, out)
+        self.assertIn("  %s\n" % setup_tool.join([chronicle, "cloud", "setup", "--host", "fly", "--code",
+                                                  setup_tool.SOURCE]), out)
+        self.assertIn("It is the line for Fly.io, so it does not ask where your Chronicle runs. At Fly.io it makes it "
+                      "for you with Fly.io's own tool, and nothing is pasted.\n", out)
+        self.assertIn(MAKES_A_NEW_ONE + "\n", out)
+        self.assertNotIn("At Render", out)
+        code, out = self.tool("install", "--cloud", "--host", "render")
+        self.assertEqual(code, 0, out)
+        self.assertIn("  %s\n" % setup_tool.join([chronicle, "cloud", "setup", "--host", "render"]), out)   # no --code
+        self.assertIn("It is the line for Render, so it does not ask where your Chronicle runs. At Render it asks for "
+                      "its web address, then for its token at a hidden prompt, and checks both. If it is not made "
+                      "there yet, press Enter at the address, and it says how to make it.\n", out)
+        self.assertNotIn("Fly.io", out.split("One step is yours")[1])
+        self.assertNotIn("Make a new one?", out)                          # Render's is made in the browser
+        self.assertNotIn("Fly.io:", out)
+        _code, out = self.tool("install", "--host", "fly", "--token-store", "keychain")
+        self.assertIn("cloud setup --host fly --token-store keychain --code ", out)
+
+    def test_a_host_named_is_a_cloud_install_with_or_without_the_cloud_flag(self):
+        code, out = self.tool("install", "--host", "render")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.commands("local"), [])                      # no service set up or started here
+        self.assertIn("One step is yours, in your own terminal, not in this session", out)
+
+    def test_a_host_named_does_not_turn_a_local_service_into_a_cloud_one(self):
+        self.store.mkdir(mode=0o700)
+        (self.store / "settings.json").write_text(json.dumps({"local": {"port": 24766, "token": "file"}}),
+                                                  encoding="utf-8")
+        for host in setup_tool.HOSTS:
+            with self.subTest(host=host):
+                code, out = self.tool("install", "--host", host)
+                self.assertEqual(code, 1)
+                self.assertIn("runs on this computer as a local service", out)
+        self.assertEqual(self.programs.ran, [])                           # nothing was installed or connected
+
+    def test_a_host_named_once_the_cloud_is_connected_changes_nothing(self):
+        """A run taken up again: the address and the token are kept, so the install asks nothing and hands over no
+        line, whichever host is named."""
+        self.tool("install", "--cloud")
+        self.connected_to_the_cloud()
+        self.programs.ran.clear()
+        code, out = self.tool("install", "--host", "fly")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.commands("cloud"), [["setup", "--store", str(self.store)],
+                                                  ["status", "--store", str(self.store)]])
+        self.assertNotIn("One step is yours", out)
+        self.assertNotIn("Fly.io:", out)
+
+    def test_for_fly_io_it_says_first_whether_fly_is_here_and_how_to_install_it(self):
+        """The person's line stops where Fly.io's own tool is missing, so the install says so before the line, with
+        the line Fly.io's documentation installs it with: the coding agent installs it first."""
+        code, out = self.tool("install", "--host", "fly")
+        self.assertEqual(code, 0, out)
+        home = self.home / ".fly" / "bin"
+        self.assertIn("Fly.io:       its own tool, fly, is not on this computer: not on the PATH, nor in %s, where "
+                      "Fly.io's installer puts it. Chronicle's line for Fly.io stops without it. Fly.io's own "
+                      "documentation installs it with:\n  curl -L https://fly.io/install.sh | sh\n"
+                      "Run that line, then this one, which looks again:\n  %s\n"
+                      % (home, setup_tool.join([sys.executable, TOOL, "fly"])), out)
+        self.assertLess(out.index("Fly.io:"), out.index("One step is yours"))
+        self.programs.in_folders.add(str(home / "flyctl"))                # installed, in the window it was run from
+        code, out = self.tool("install", "--host", "fly")
+        self.assertIn("Fly.io:       its own tool, fly, is on this computer: %s\n" % (home / "flyctl"), out)
+        self.assertNotIn("install.sh", out)
+        self.assertLess(out.index("Fly.io:"), out.index("One step is yours"))
 
     def test_a_local_service_here_is_not_turned_into_a_cloud_one(self):
         self.store.mkdir(mode=0o700)
@@ -1420,6 +1582,61 @@ class CloudInstallTests(SetupCase):
         self.assertIsNone(self.programs.entry)                            # Claude Code's connection taken away
 
 
+class FlyToolTests(SetupCase):
+    """The setup tool's fly action: whether Fly.io's own tool is on this computer, and the line Fly.io's
+    documentation gives to install it on this system, which a coding agent runs before the person's own line."""
+
+    def line(self, platform, brew=False):
+        self.programs.on_path = {"/opt/homebrew/bin/brew"} if brew else set()
+        with mock.patch.object(setup_tool, "PLATFORM", platform):
+            return setup_tool.fly_install_line()
+
+    def test_it_says_where_fly_is_by_either_name_the_path_first(self):
+        code, out = self.tool("fly")
+        self.assertEqual(code, 1)
+        self.assertIn("is not on this computer", out)
+        installed = self.home / ".fly" / "bin"
+        self.programs.in_folders.add(str(installed / "flyctl"))          # all Windows' installer is sure to leave
+        self.assertEqual(self.tool("fly"), (0, "Fly.io:       its own tool, fly, is on this computer: %s\n"
+                                            % (installed / "flyctl")))
+        self.programs.in_folders.add(str(installed / "fly"))             # fly before flyctl, as on the PATH
+        self.assertIn("is on this computer: %s\n" % (installed / "fly"), self.tool("fly")[1])
+        self.programs.on_path.add("/usr/local/bin/flyctl")
+        self.assertIn("is on this computer: /usr/local/bin/flyctl\n", self.tool("fly")[1])
+        self.programs.on_path.add("/usr/local/bin/fly")
+        self.assertIn("is on this computer: /usr/local/bin/fly\n", self.tool("fly")[1])
+
+    def test_it_looks_where_flyctl_install_names_first_as_the_program_does(self):
+        for named in (None, str(self.home / "tools" / "flyio"), str(self.home / ".fly"), "  "):
+            with self.subTest(named=named), mock.patch.dict(os.environ):
+                os.environ.pop("FLYCTL_INSTALL", None)
+                if named is not None:
+                    os.environ["FLYCTL_INSTALL"] = named
+                self.assertEqual(setup_tool.fly_folders(), fly.fly_folders())
+        with mock.patch.dict(os.environ, {"FLYCTL_INSTALL": str(self.home / "tools" / "flyio")}):
+            self.programs.in_folders = {str(self.home / ".fly" / "bin" / "fly"),
+                                        str(self.home / "tools" / "flyio" / "bin" / "flyctl")}
+            self.assertEqual(setup_tool.find_fly(), str(self.home / "tools" / "flyio" / "bin" / "flyctl"))
+
+    def test_each_system_gets_the_line_fly_ios_documentation_gives_it_as_the_program_gives_it(self):
+        self.assertEqual((setup_tool.FLY_INSTALL_BREW, setup_tool.FLY_INSTALL_WINDOWS, setup_tool.FLY_INSTALL_SCRIPT),
+                         (fly.INSTALL["darwin"], fly.INSTALL["win32"], fly.INSTALL_ELSEWHERE))
+        self.assertEqual(sorted(fly.INSTALL), ["darwin", "win32"])        # every system the program has a line for
+        for platform, brew in (("darwin", True), ("darwin", False), ("linux", True), ("linux", False),
+                               ("win32", False), ("freebsd14", False)):
+            with self.subTest(platform=platform, brew=brew):
+                with mock.patch.object(fly.sys, "platform", platform), mock.patch.object(
+                        fly.shutil, "which", lambda name, **_: "/opt/homebrew/bin/brew" if brew else None):
+                    programs = fly.install_line()
+                self.assertEqual(self.line(platform, brew), programs)
+        self.assertEqual(self.line("darwin", brew=True), "brew install flyctl")
+        self.assertEqual(self.line("darwin"), "curl -L https://fly.io/install.sh | sh")
+
+    def test_the_hosts_are_the_programs_fly_io_first(self):
+        self.assertEqual(setup_tool.HOSTS, remote.HOSTS)
+        self.assertEqual(setup_tool.HOSTS[0], "fly")
+
+
 # ---------------------------------------------------------------------- the skill
 
 class SkillTests(unittest.TestCase):
@@ -1457,6 +1674,109 @@ class SkillTests(unittest.TestCase):
         self.assertIn("--cloud", TOOL.read_text(encoding="utf-8"))
         self.assertIn("Never run `chronicle cloud setup` yourself, never read the token file", self.body)
 
+    def test_it_offers_this_computer_and_the_cloud_side_by_side_and_chooses_neither(self):
+        """The cloud is the more useful one, and it is offered as that, beside this computer, the free one,
+        as the documents offer them. The skill used to call this computer the default, and what most people want.
+        It is the person's money, so the agent never chooses the cloud for them."""
+        step = self.body.split("\n## 0. On this computer, or in the cloud\n")[1].split("\n## ")[0]
+        flat = " ".join(step.split())
+        self.assertNotIn("is the default, and what most people want", self.body)
+        self.assertIn("**should Chronicle run on this computer, or in the cloud, in an account of their own?** Offer "
+                      "the two side by side, and say what each gives:", flat)
+        self.assertIn("- **On this computer:** free, and nothing leaves it while the background work is off. "
+                      "Chronicle's docs/background.md says what that work is.", flat)
+        self.assertIn("- **In the cloud, in an account of their own:** the more useful one. Claude on the web, their "
+                      "phone and ChatGPT reach their journal too.", flat)
+        self.assertLess(step.index("**On this computer:**"), step.index("**In the cloud, in an account of their own:**"))
+        self.assertIn("that hosting service bills them for it each month", flat)
+        self.assertIn("Neither is the default, so do not choose for them.", flat)
+        self.assertIn("Never choose the cloud for them: it is their money.", flat)
+        self.assertIn("Where Chronicle runs, in step 0, has no usual one: that choice is theirs.",
+                      " ".join(self.body.split()))
+        top = " ".join(self.body.split("\n## Who you are helping\n")[0].split())
+        self.assertIn("It runs in one of two places, and the person chooses which, in step 0: on this computer, or in "
+                      "the cloud, in an account of their own.", top)
+
+    def test_nothing_leaves_this_computer_only_while_the_background_work_is_off(self):
+        """The background work sends what it reads to a model the person pays for, so "nothing leaves it" holds
+        only while that work is off. The condition goes in the same few words wherever the line is said, and
+        the documents say it as "free, and nothing leaves it while the background work is off", with the background
+        page linked. The skill has no links, so it names the page."""
+        flat = " ".join(self.body.split())
+        condition = " while the background work is off"
+        for claim in ("nothing leaves it", "stays on this computer"):
+            self.assertIn(claim + condition + ".", flat)
+            self.assertEqual(re.findall(re.escape(claim) + "(?!" + re.escape(condition) + ")", flat), [], claim)
+        self.assertIn("free, and nothing leaves it while the background work is off. Chronicle's docs/background.md "
+                      "says what that work is.", flat)
+        self.assertTrue((ROOT / "docs" / "background.md").is_file())
+
+    def test_in_the_cloud_it_passes_on_the_host_the_person_named(self):
+        """The message a person pastes names where their Chronicle runs. The skill hands that to the setup tool, whose
+        line for the person's terminal then never asks where it should run."""
+        steps = self.body.split("\n## Chronicle in the cloud\n")[1].split("\n## ")[0]
+        flat = " ".join(steps.split())
+        for host in setup_tool.HOSTS:
+            with self.subTest(host=host):
+                self.assertIn("`--host %s`" % host, steps)
+        self.assertIn('as the message they pasted may name it ("at Fly.io", "at Render"), and do not ask again what '
+                      "they already said", flat)
+        self.assertIn("With `--host`, the line it hands over carries it, and never asks them where their Chronicle "
+                      "runs.", flat)
+        self.assertIn("Without `--host` on it, it asks whether their Chronicle is already running and, when it is not, "
+                      "where it should run: Enter there takes Fly.io.", flat)
+        self.assertIn("--host", TOOL.read_text(encoding="utf-8"))
+
+    def test_a_chronicle_already_running_at_fly_io_is_never_made_a_second_time(self):
+        """A second Chronicle at Fly.io is the person's money. Their own line for Fly.io asks before it makes one,
+        so the skill does not ask it for them. It leaves --host fly off when they said theirs already runs: their
+        line then asks, connects and makes nothing. And it tells them what the line for Fly.io asks first."""
+        steps = self.body.split("\n## Chronicle in the cloud\n")[1].split("\n## ")[0]
+        flat = " ".join(steps.split())
+        self.assertNotIn("is this the first computer they connect", flat)        # their own line asks, not the agent
+        skips = ("When they said their Chronicle at Fly.io already runs, made from another computer, skip this step: "
+                 "nothing is made then, so fly is not needed.")
+        self.assertIn(skips, flat)
+        self.assertLess(flat.index(skips), flat.index('chronicle_setup.py" fly'))
+        self.assertIn("Leave `--host fly` off when they said their Chronicle at Fly.io already runs, made from another "
+                      "computer: their line then asks first whether their Chronicle is already running, they answer "
+                      "`y`, and it connects this computer to it by its address and its token, and makes nothing. You "
+                      "need not ask them which it is. Their line with `--host fly` asks them itself, before it makes "
+                      "anything.", flat)
+        self.assertIn("At Fly.io it says first that it is about to make a new Chronicle, a paid machine on their own "
+                      "Fly.io account, and how to connect to one that already runs instead, and asks \"Make a new "
+                      "one? [y/N]\". Enter there is no, and makes nothing. After a `y` it makes the Chronicle for "
+                      "them", flat)
+
+    def test_what_the_skill_says_the_persons_line_asks_is_what_it_asks(self):
+        """The skill quotes the question of the line for Fly.io, and says what Enter does at Render's address. Both
+        are the program's own words."""
+        steps = " ".join(self.body.split("\n## Chronicle in the cloud\n")[1].split("\n## ")[0].split())
+        source = (ROOT / "src" / "parsica_chronicle" / "fly.py").read_text(encoding="utf-8")
+        self.assertIn('remote._yes("Make a new one?", False)', source)
+        self.assertIn("a paid machine", fly.NEW_ONE)
+        self.assertIn("At Render it asks for its web address at once, where Enter alone says it is not made yet and "
+                      "shows how to make it, then for the token at a hidden prompt", steps)
+        self.assertIn('" (press Enter if it is not made yet)" if not_made',
+                      (ROOT / "src" / "parsica_chronicle" / "remote.py").read_text(encoding="utf-8"))
+
+    def test_for_fly_io_it_installs_fly_first_and_touches_nothing_else_of_fly_ios(self):
+        steps = self.body.split("\n## Chronicle in the cloud\n")[1].split("\n## ")[0]
+        look = 'python3 "${CLAUDE_SKILL_DIR}/chronicle_setup.py" fly\n'
+        self.assertIn(look, steps)
+        self.assertLess(steps.index(look), steps.index("chronicle_setup.py\" install --cloud"))    # before the install
+        flat = " ".join(self.body.split())
+        for said in ("Tell the person what it is before you run it: Fly.io's own tool, fetched from Fly.io, or through "
+                     "Homebrew on a Mac that has Homebrew",
+                     "Then run that line exactly as printed, with a timeout of 10 minutes, and the line above again",
+                     "Run no other fly command, and never sign in to Fly.io for them",
+                     "What you install yourself is Python and, for a new Chronicle at Fly.io, Fly.io's own tool",
+                     "Besides Chronicle, you install two programs without being asked to: Python 3.12 or newer, where "
+                     "this computer has none, and Fly.io's own tool, for a new Chronicle at Fly.io.",
+                     "Never sign in to Fly.io, and never make, deploy or change anything in their Fly.io account"):
+            with self.subTest(said=said):
+                self.assertIn(said, flat)
+
     def test_it_is_written_for_codex_as_well(self):
         """One skill for both clients. Codex gives a skill no placeholder for its own folder, so the skill names its
         tool in words; Codex's sandbox keeps a command to the project and off the network, so the skill asks for what
@@ -1487,6 +1807,115 @@ class SkillTests(unittest.TestCase):
         again = self.body.split("- **Set it up again after a remove**")[1].split("\n- **")[0].split("\n## ")[0]
         self.assertIn("run the update line above", " ".join(again.split()))
         self.assertNotIn("--", again)
+
+    def test_a_missing_python_is_installed_the_way_fly_is(self):
+        """Where Python 3.12 or newer is missing, the agent says what it is and the line it will run, runs it, and
+        walks the person through what is theirs. The words follow rule 7 of docs/testers.md, but for Linux where no
+        Python starts setup: setup says nothing then, so the skill gives its words itself (the test after this one).
+        The skill alone is read here, and no test holds the two together."""
+        flat = " ".join(self.body.split())
+        for said in ("Chronicle needs Python 3.12 or newer, and this computer has none. Say what it is and the line "
+                     "you will run, then run it, and walk them through any step that is theirs, such as a password.",
+                     "The line is `winget install Python.Python.3.13` on Windows, or `brew install python@3.13` on a "
+                     "Mac that has Homebrew.",
+                     "Where neither fits on Windows or a Mac, use python.org's installer, one click at a time beside "
+                     "them: on Windows they tick the option that adds Python to the PATH, and a Mac asks for its "
+                     "password.",
+                     "On Linux it needs sudo, so give them what setup would say, to run themselves: install Python "
+                     "3.12 or newer with this computer's package manager, or from python.org, and on Ubuntu and Debian "
+                     "its venv package with it, such as python3.13-venv.",
+                     "Run the install with a timeout of 10 minutes. In Codex it needs the network and writes outside "
+                     "the project you are in, so it takes the same permissions as the install line above.",
+                     "Then run the line again with the new Python by its full path.",
+                     "When it says no Python 3.12 or newer was found, install one the way the point above says: say "
+                     "what it is and the line you will run, run it, walk them through any step that is theirs, and "
+                     "run setup again with the new Python by its full path. On Linux, give them what setup says, to "
+                     "run themselves.",
+                     "Do not install anything else unless they ask you to, never run setup with sudo, and never "
+                     "install anything with it.",
+                     "Two kinds of line are theirs alone: the cloud setup line, under Chronicle in the cloud below, "
+                     "and any line that needs sudo, as the one that installs Python on Linux does.",
+                     "On Linux the line that installs Python, or a part of it that setup names, needs sudo, so it is "
+                     "theirs to run, not yours."):
+            with self.subTest(said=said):
+                self.assertIn(said, flat)
+        for gone in ("when they ask you to", "Do not install Python", "The one exception", "the one program besides",
+                     "offer to run setup again once they have", "The one line that is theirs alone"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, flat)
+        for line in ("winget install Python.Python.3.13", "brew install python@3.13"):     # setup's own, too
+            self.assertIn(line, TOOL.read_text(encoding="utf-8"))
+
+    def test_where_no_python_starts_setup_the_skill_gives_setups_linux_words_itself(self):
+        """With no Python to start it, setup says nothing, so the point for that case cannot send the agent to what
+        setup says. On Linux it gives the person setup's own words for a Python too old or missing, to run with sudo
+        themselves. Where setup ran and stopped for want of a Python 3.12 or newer, what it said is there to give."""
+        bullet = self.body.split("\n- If no Python starts this file at all,")[1].split("\n- ")[0]
+        bullet = " ".join(bullet.split())
+        self.assertTrue(bullet.startswith("setup cannot say what is missing, so say it yourself:"), bullet)
+        self.assertNotIn("what setup says", bullet)
+        self.assertIn("On Linux it needs sudo, so give them what setup would say, to run themselves: install Python "
+                      "3.12 or newer with this computer's package manager, or from python.org, and on Ubuntu and "
+                      "Debian its venv package with it, such as python3.13-venv.", bullet)
+        with mock.patch.object(setup_tool, "PLATFORM", "linux"):
+            said = " ".join(setup_tool.no_python([]).split())
+        self.assertIn("Install one with this computer's package manager, or from python.org. On Ubuntu and Debian, "
+                      "install its venv package with it, such as python3.13-venv. Then run setup again.", said)
+        for words in ("with this computer's package manager, or from python.org", "Ubuntu and Debian",
+                      "its venv package with it, such as python3.13-venv"):
+            with self.subTest(words=words):                         # what the skill gives is what setup says
+                self.assertIn(words, bullet)
+                self.assertIn(words, said)
+        stopped = " ".join(self.body.split("\nIf it stops, tell the person")[1].split("\n## ")[0].split())
+        self.assertIn("When it says no Python 3.12 or newer was found,", stopped)
+        self.assertIn("On Linux, give them what setup says, to run themselves.", stopped)
+
+    def test_nothing_it_runs_agrees_to_terms_for_the_person(self):
+        """Agreeing to terms is always the person's own to do. The line that installs Python with winget stays as it
+        is, with no flag that agrees for them, and the skill says so in a line of its own: where a line asks them to
+        agree, the agent hands it to them to run themselves. Neither the setup tool, the program nor the plugin's hook
+        passes such a flag or feeds a command a yes."""
+        flat = " ".join(self.body.split())
+        self.assertIn("Nothing you run accepts terms or an agreement for the person, by a flag such as winget's "
+                      "`--accept-source-agreements` or by answering for them: they do that themselves. If a line you "
+                      "run asks them to agree to something, as winget can the first time it runs, do not answer it or "
+                      "run it again yourself, whether it waits on the question until the timeout or stops because "
+                      "nobody agreed. Give them that line to run in their own terminal, where they read what it asks "
+                      "and answer it themselves.", flat)
+        hooks = [path for path in sorted((ROOT / "hooks").iterdir()) if path.is_file()]
+        code = [TOOL, *sorted((ROOT / "src" / "parsica_chronicle").rglob("*.py")), *hooks]
+        texts = {path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8") for path in code}
+        skill = SKILL.relative_to(ROOT).as_posix()
+        texts[skill] = self.body
+        self.assertIn("hooks/chronicle-hook.sh", texts)
+        lines = {name: re.findall(r"winget install[^`\n\"]*", text) for name, text in texts.items()}
+        self.assertEqual(sorted(name for name, found in lines.items() if found),
+                         sorted([skill, TOOL.relative_to(ROOT).as_posix()]))
+        for name, found in lines.items():
+            for line in found:
+                with self.subTest(where=name, line=line):
+                    self.assertEqual(line.strip(), "winget install Python.Python.3.13")
+        yes = r"(?:y|yes)(?:\\r)?(?:\\n)?"    # a yes as it's written in code, with the line's end after it or not
+        answering = re.compile(rf"\b(?:echo|printf)\s+{yes}\s*\||[\"']{yes}[\"']\s*\||\byes\s+\|"
+                               rf"|\binput\s*=\s*b?[\"']{yes}[\"']", re.I)
+        for name, text in texts.items():
+            with self.subTest(where=name):
+                agreeing = re.findall(r"--(?:accept|agree)[-\w]*", text, re.I)
+                self.assertEqual(agreeing, ["--accept-source-agreements"] if name == skill else [])    # named to forbid it
+                self.assertEqual(answering.findall(text), [])
+
+    def test_the_plugin_itself_is_removed_one_way(self):
+        """In a terminal, with Claude Code's own command, by the plugin's name at its list's name: the skill and
+        what remove prints say the same line. docs/connect.md says it too, and is not read here."""
+        listed = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        line = f"claude plugin uninstall {PLUGIN['name']}@{listed['name']}"
+        self.assertEqual(setup_tool.PLUGIN_REMOVE, line)
+        self.assertEqual(listed["plugins"][0]["name"], PLUGIN["name"])
+        flat = " ".join(self.body.split())
+        self.assertIn(f"The plugin itself is then removed with `{line}`, in a terminal, or in Codex with `/plugins`.",
+                      flat)
+        for text in (flat, TOOL.read_text(encoding="utf-8")):
+            self.assertNotRegex(text, r"with `?/plugin`?[, ]")              # the menu inside a session, no longer
 
     def test_it_keeps_the_token_and_the_money_out_of_setup(self):
         self.assertIn("Never show, copy, print or ask for the token.", self.body)

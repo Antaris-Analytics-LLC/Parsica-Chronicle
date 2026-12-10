@@ -12,9 +12,9 @@ way a person writes it: any case, at the start of a line, after a space or a bra
 longer word that only starts with it (#nokeeper) is not a mark, so it is never taken by accident.
 
 What a mark does not touch: what was written from a session's earlier turns before the mark (its checkpoints and
-records are durable memory, and the person deletes them in the store viewer if they want them gone), the backups
-made before, and the fingerprints Codex's bookkeeping keeps of each message so that a repeat is never stored twice
-(a fingerprint is a one-way hash: it is not the text and the text cannot be read back from it).
+records are durable memory and stay in the store: Chronicle deletes neither, and the store viewer's pages only
+read), the backups made before, and the fingerprints Codex's bookkeeping keeps of each message so that a repeat is
+never stored twice (a fingerprint is a one-way hash: it is not the text and the text cannot be read back from it).
 """
 
 from __future__ import annotations

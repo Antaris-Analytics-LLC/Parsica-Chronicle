@@ -1,7 +1,7 @@
 """The commands that show and save the background work's settings, one for each setting:
 
     chronicle settings                  every setting, its value, and where it comes from
-    chronicle provider [NAME]           the provider; changing it clears what was saved for the one before
+    chronicle provider [NAME]           the provider; changing it to another clears what was saved for the one before
     chronicle model [NAME]              the main model
     chronicle fallbacks [MODEL ...]     the models tried after it; provider=model for one on another provider
     chronicle effort [VALUE]            how hard the model is asked to think
@@ -17,21 +17,27 @@ Given no value, each shows the current one and where it comes from. --clear remo
 default or the environment applies again. Nothing is saved that the service would refuse to start with: each
 change is checked on its own and then as a whole, and a refused change saves nothing.
 
-Settings go to the store folder's settings.json (settings.py), and the environment wins over them. A key goes
-to the keychain (keychain.py): never to a file, never on the command line, never to the screen.
+Settings go to the store folder's settings.json (settings.py), and the environment wins over them, but for one:
+a saved provider of none switches the background work off even where the environment names a provider, as a
+hosting service's settings do. A key goes to the keychain (keychain.py): never to a file, never on the command
+line, never to the screen.
+
+A folder that is this computer's connection to a Chronicle in the cloud holds none of that Chronicle's settings, and
+no service reads what is saved in it. So there every one of these commands saves nothing, shows nothing, and says
+where the settings are changed (_env).
 """
 
 from __future__ import annotations
 
 import argparse
 import getpass
-import os
 import sys
 from pathlib import Path
 from typing import Any, Mapping
 
-from . import config, keychain, providers, settings
+from . import backup, config, extras, keychain, providers, settings
 from .config import ConfigError
+from .extras import program
 
 # What belongs to one provider, and is cleared when the provider changes to another.
 BELONGS_TO_PROVIDER = ("CHRONICLE_MODEL", "CHRONICLE_FALLBACK_MODELS", "CHRONICLE_EFFORT", "CHRONICLE_BASE_URL",
@@ -45,10 +51,33 @@ class Refused(Exception):
 
 # ---------------------------------------------------------------------- reading what is there
 
+def in_the_cloud(folder: Path, address: str) -> str:
+    """What a setting command says in a folder that is a connection to a Chronicle in the cloud: that nothing is
+    saved there, and where that Chronicle's settings are changed."""
+    return (f"{folder} is this computer's connection to a Chronicle in the cloud, at {address}. That Chronicle's "
+            "settings are kept in the cloud, and no service reads a setting saved in this folder, so nothing is "
+            "saved here. To change one, use the service's own page at Fly.io or Render, where its secrets or "
+            "environment variables are kept, or run this command in the service's shell: at Fly.io, fly ssh console "
+            "--app NAME, with your app's name, or the Shell page at Render")
+
+
 def _env(args: argparse.Namespace) -> dict[str, str]:
-    env = dict(os.environ)
-    if getattr(args, "store", None):
-        env["CHRONICLE_STORE_PATH"] = args.store
+    """The environment, with the store folder the command line names; with none named and none in the environment,
+    the usual one in the home folder, where a Chronicle is there (config.for_command).
+
+    Refused where the folder is this computer's connection to a Chronicle in the cloud, named with --store, by
+    CHRONICLE_STORE_PATH, or the usual one: its settings are in the cloud, and the message says where they are
+    changed (in_the_cloud)."""
+    try:
+        env = config.for_command(args)
+    except config.CloudConnection as exc:
+        raise Refused(in_the_cloud(exc.folder, exc.address)) from None
+    except ConfigError as exc:
+        raise Refused(str(exc)) from None
+    named = env.get("CHRONICLE_STORE_PATH", "").strip()
+    address = config.cloud_connection(Path(named)) if named else None
+    if address:
+        raise Refused(in_the_cloud(Path(named), address))
     return env
 
 
@@ -61,7 +90,12 @@ def _place(env: Mapping[str, str]) -> tuple[Path, dict[str, Any]]:
         raise Refused(str(exc)) from None
 
 
+SAVED_NONE_WINS = "saved, and it wins over the environment"
+
+
 def _source(name: str, env: Mapping[str, str], saved: Mapping[str, Any]) -> str:
+    if name == settings.PROVIDER and settings.switched_off(env, saved) is not None:
+        return SAVED_NONE_WINS
     if name in env:
         return "from the environment"
     if name in saved:
@@ -72,6 +106,32 @@ def _source(name: str, env: Mapping[str, str], saved: Mapping[str, Any]) -> str:
 def _provider_now(env: Mapping[str, str], saved: Mapping[str, Any]) -> str:
     raw = settings.effective(env, saved).get("CHRONICLE_PROVIDER") or "none"
     return raw.strip().lower() or "none"
+
+
+STILL_NAMED = "THE BACKGROUND WORK IS SWITCHED OFF, BUT THE HOSTING SERVICE'S SETTINGS STILL NAME A PROVIDER."
+
+
+def _still_named(env: Mapping[str, str], saved: Mapping[str, Any], *, loud: bool) -> list[str]:
+    """What to say where a saved none switches off a provider the environment still names, as a hosting service's
+    settings do: that off is off, that the name is still there, and how to take it out there. Said loudly by the
+    command that switched it off, and in fewer words by the ones that show the settings. Empty anywhere else."""
+    named = settings.switched_off(env, saved)
+    if named is None:
+        return []
+    to = f" to {named.lower()}" if named.lower() in providers.PROVIDERS else ""    # shown only when it is a provider
+    there = (f"{settings.PROVIDER} is still set{to} in the environment, which is where the settings of a hosting "
+             "service such as Fly.io or Render arrive.")
+    out = ("To take it out there too: at your hosting service, open the settings of the service Chronicle runs as, "
+           f"where its environment variables or secrets are kept, delete {settings.PROVIDER}, and let the service "
+           "restart. On a server of your own, take it out of the env file the service starts with.")
+    again = (f"To switch the background work on again: {program()} provider NAME. While {settings.PROVIDER} is set in "
+             "the environment, the provider it names there is the one that runs, whichever is saved.")
+    if not loud:
+        return ["The saved none wins: the background work is off, and no model is called. " + there, out, again]
+    return ["", STILL_NAMED,
+            "The saved none wins over it. Off is off: from the service's next start, no model is called.",
+            "Restart the service now, so that it reads the saved none. " + backup.how_to_restart(env),
+            there, out, again]
 
 
 # ---------------------------------------------------------------------- saving
@@ -96,9 +156,10 @@ def _check_value(name: str, value: str, provider: str) -> None:
         config._address(name, value, providers.PROVIDERS.get(owner, providers.PROVIDERS["custom"]))
 
 
-def _save(env: Mapping[str, str], changes: Mapping[str, str | None]) -> int:
+def _save(env: Mapping[str, str], changes: Mapping[str, str | None], kept: tuple[str, ...] = ()) -> int:
     """Apply *changes* to the saved settings (None removes one), check them, and write them. Returns the exit
-    code. Each change is checked on its own and the whole as the service would read it; a refusal saves nothing."""
+    code. Each change is checked on its own and the whole as the service would read it; a refusal saves nothing.
+    *kept* is what the command has to say of settings it left as they were, said with what it saved."""
     path, saved = _place(env)
     new = dict(saved)
     for name, value in changes.items():
@@ -117,14 +178,79 @@ def _save(env: Mapping[str, str], changes: Mapping[str, str | None]) -> int:
         where = settings.write(path, new)
     except (ConfigError, settings.SettingsError) as exc:
         raise Refused(f"nothing was saved. {exc}") from None
+    except OSError as exc:
+        raise Refused(f"nothing was saved. {_not_written(path, exc)}") from None
+    still_named = _still_named(env, new, loud=True)
     for name, value in changes.items():
+        if name == settings.SAVED_FOR:              # a note for the next chronicle provider NAME, not a setting
+            continue
         print(f"Cleared {name}" if value is None else f"Saved {name}: {value}")
-        if name in env:
+        if name in env and not (name == settings.PROVIDER and still_named):
             print(f"  {name} is also set in the environment, and the environment wins over a saved setting.")
+    for line in kept:
+        print(line)
     print(f"Settings file: {where}. The service reads it when it next starts.")
-    for note in _sdk_notes(loaded):
+    if settings.PROVIDER in changes:            # said by the command that switched it off, and by no other
+        for line in still_named:
+            print(line)
+    installed = True
+    if settings.PROVIDER in changes or "CHRONICLE_FALLBACK_MODELS" in changes:      # a provider was picked
+        installed = _install_packages(loaded)
+    for note in _sdk_notes(loaded):             # what is still missing, after an install or where there is none
         print(f"Before it can call a model: {note}. The background work stays off until then.")
-    return 0
+    return 0 if installed else 1
+
+
+def _not_written(store: Path, exc: Exception) -> str:
+    """Why the settings file was not written, in a line: what the check of it says, or that the file itself could
+    not be written, as a folder that cannot be written to, a full disk or a file another program holds do it."""
+    if isinstance(exc, settings.SettingsError):
+        return str(exc)
+    return f"{settings.path(store)} cannot be written: {type(exc).__name__}"
+
+
+def _install_packages(loaded: config.Config | None) -> bool:
+    """When a person picks a provider: install what reaches each provider in use and is not there yet, into the
+    Python that runs Chronicle, saying what and where first. Each is the provider's own package, by its own name
+    (extras.py). Nothing is installed with the background work off, or where Chronicle was not installed with pip,
+    as in the container. False when pip could not install one; what it said is shown, with the line to type."""
+    if loaded is None or not loaded.background:
+        return True
+    worked = True
+    for extra in dict.fromkeys(providers.PROVIDERS[endpoint.provider].extra for endpoint in loaded.endpoints):
+        wanted = extras.missing(extra)
+        if not wanted:
+            continue
+        titles = [providers.PROVIDERS[endpoint.provider].title for endpoint in loaded.endpoints
+                  if providers.PROVIDERS[endpoint.provider].extra == extra]
+        worked = _install(" and ".join(dict.fromkeys(titles)), wanted) and worked
+    return worked
+
+
+def _install(reaches: str, wanted: list[str]) -> bool:
+    """Install packages into the Python that runs Chronicle, saying what they reach, what they are and where they
+    go first. False when pip could not: what it said is shown, with the line to type."""
+    print(f"Installing what reaches {reaches}: {', '.join(wanted)}, from the Python Package Index, into the Python "
+          f"that runs Chronicle ({extras.python()}). This can take a minute.")
+    done, said = extras.install(wanted)
+    if done:
+        print("Installed.")
+        return True
+    print("It could not be installed. The end of what pip said:")
+    for line in said.splitlines():
+        print(f"  {line}")
+    print(f"This step needs the network. To try again, run this command again, or: {extras.pip_line(wanted)}")
+    return False
+
+
+def have_keyring() -> bool:
+    """The keyring package, which reaches this computer's keychain: there already, or installed here and now, as
+    chronicle provider installs a provider's package. False when pip could not install it; what it said is shown.
+    Where Chronicle was not installed with pip, as in the container, there is nothing to install it with, so
+    nothing is tried, and whoever asked says what to do when the keychain then cannot be reached. chronicle key
+    asks this before it asks for a key, and setup before it keeps a token in the keychain (local.ready_keychain)."""
+    wanted = [] if keychain.installed() else extras.missing("keychain")
+    return not wanted or _install("this computer's keychain", wanted)
 
 
 def _sdk_notes(loaded: config.Config | None) -> list[str]:
@@ -164,7 +290,7 @@ def cmd_settings(args: argparse.Namespace) -> int:
     print(f"Store folder: {path}")
     where = settings.path(path)
     print(f"Saved settings: {where}" + ("" if saved else " (nothing saved yet)")
-          + ". The environment wins over a saved setting.\n")
+          + ". The environment wins over a saved setting, but for a saved provider of none.\n")
     try:
         loaded = config.load(env, need_tokens=False, read_keychain=False)
     except ConfigError as exc:
@@ -206,13 +332,16 @@ def cmd_settings(args: argparse.Namespace) -> int:
         return 1
     missing = _sdk_notes(loaded)
     if not loaded.background:
-        print("The background work is off: no model is called. chronicle provider NAME switches it on.")
+        print(f"The background work is off: no model is called. {program()} provider NAME switches it on.")
+        for line in _still_named(env, saved, loud=False):
+            print(line)
     elif missing:
         print("The service would start with these settings, but the background work would stay off:")
         for note in missing:
             print(f"  {note}")
     else:
-        print("The service would start with these settings. chronicle enrich --check asks each model once.")
+        print(f"The service would start with these settings. {program()} enrich --check asks the main model once, a "
+              "paid call, and --check --fallbacks every fallback too.")
     return 0
 
 
@@ -233,7 +362,7 @@ def _key_lines(env: Mapping[str, str], saved: Mapping[str, Any], loaded: config.
         elif not spec.key_required:
             where = "not needed"
         else:
-            where = f"not set; run chronicle key {spec.name}"
+            where = f"not set; run {program()} key {spec.name}"
         lines.append(f"  {'keys' if not lines else '':<10} {spec.title} ({spec.key_var}): {where}")
     return lines
 
@@ -255,19 +384,41 @@ def cmd_provider(args: argparse.Namespace) -> int:
                 key = spec.key_var + ("" if spec.key_required else ", when it wants one")
             extra = f"; needs {' and '.join(needs)}" if needs else ""
             print(f"  {spec.name:<15} {spec.title}: key {key}{extra}")
-        print("\nTo change it: chronicle provider NAME, with --model and --address where it needs them.")
+        print(f"\nTo change it: {program()} provider NAME, with --model and --address where it needs them.")
+        for line in _still_named(env, saved, loud=False):
+            print(line)
         return 0
     name = args.name.strip().lower()
     _path, saved = _place(env)
     changes: dict[str, str | None] = {"CHRONICLE_PROVIDER": name}
-    if name != "none" and saved.get("CHRONICLE_PROVIDER", "none") != name:
-        for setting in BELONGS_TO_PROVIDER:      # they belong to the provider before
-            if setting in saved:
+    kept: list[str] = []
+    before = settings.saved_for(env, saved)     # the provider what is saved was saved for
+    mine = [setting for setting in BELONGS_TO_PROVIDER if setting in saved]
+    if name != "none" and before != name:
+        for setting in mine:                    # they belong to the provider before
+            if setting == "CHRONICLE_FALLBACK_MODELS" and _names_no_model(saved[setting]):
+                kept.append(f"Kept {setting}: none. It names no model, so it holds for {name} too: no fallback "
+                            "model is tried.")
+            else:
                 changes[setting] = None
     if args.model:
         changes["CHRONICLE_MODEL"] = args.model
     if args.address:
         changes["CHRONICLE_BASE_URL"] = args.address
+    if name == "none":
+        # Remembered, so that the same provider named again finds it all. Only where something is saved for it:
+        # with nothing saved there is nothing to find, and the file stays one an older version can read.
+        held = [setting for setting in BELONGS_TO_PROVIDER if changes.get(setting, saved.get(setting))]
+        if before in providers.PROVIDERS and held:
+            changes[settings.SAVED_FOR] = before
+        elif settings.SAVED_FOR in saved:
+            changes[settings.SAVED_FOR] = None
+    else:
+        if settings.SAVED_FOR in saved:
+            changes[settings.SAVED_FOR] = None
+        still = [setting for setting in mine if setting not in changes]     # not what this very command saves
+        if before == name and _provider_now(env, saved) == "none" and still:
+            kept.append(f"Kept what was saved for {name}: {', '.join(still)}.")   # said, since it is what runs
     spec = providers.PROVIDERS.get(name)
     after = settings.effective(env, {**saved, **{k: v for k, v in changes.items() if v is not None}})
     after = {k: v for k, v in after.items() if not (k in changes and changes[k] is None and k not in env)}
@@ -279,8 +430,13 @@ def cmd_provider(args: argparse.Namespace) -> int:
         needs.append("--address URL")
     if needs:
         raise Refused(f"nothing was saved. {spec.title} needs {' and '.join(needs)} in the same step: "
-                      f"chronicle provider {name} {' '.join(needs)}")
-    return _save(env, changes)
+                      f"{program()} provider {name} {' '.join(needs)}")
+    return _save(env, changes, tuple(kept))
+
+
+def _names_no_model(fallbacks: str) -> bool:
+    """Whether a saved list of fallbacks is the choice to have none, which holds whatever the provider is."""
+    return fallbacks.strip().lower() in ("", "none")
 
 
 def cmd_model(args: argparse.Namespace) -> int:
@@ -331,13 +487,13 @@ def cmd_copies(args: argparse.Namespace) -> int:
         now = _copies_now(env, saved)
         if now is None:
             raise Refused(f"{config.COPIES_VAR} holds a value that is neither on nor off; "
-                          "set it with chronicle copies on or chronicle copies off")
+                          f"set it with {program()} copies on or {program()} copies off")
         print(f"copies: {'on' if now else 'off'} ({_source(config.COPIES_VAR, env, saved)})")
         print(COPIES_ON if now else COPIES_OFF)
         return 0
     value = args.value.strip().lower()
     if value not in ("on", "off"):
-        raise Refused("nothing was saved. Say on or off: chronicle copies on, or chronicle copies off")
+        raise Refused(f"nothing was saved. Say on or off: {program()} copies on, or {program()} copies off")
     code = _save(env, {config.COPIES_VAR: value})
     _path, saved = _place(env)
     if _copies_now(env, saved):                 # as the service will read it: the environment may say otherwise
@@ -369,7 +525,7 @@ def cmd_price(args: argparse.Namespace) -> int:
 def _key_owner(env: Mapping[str, str], saved: Mapping[str, Any], named: str | None) -> providers.Provider:
     name = (named or _provider_now(env, saved)).strip().lower()
     if name == "none":
-        raise Refused("name the provider the key is for, such as: chronicle key openai")
+        raise Refused(f"name the provider the key is for, such as: {program()} key openai")
     if name not in providers.PROVIDERS:
         raise Refused(f"{name!r} is not a provider; the providers are {', '.join(providers.NAMES)}")
     return providers.PROVIDERS[name]
@@ -381,20 +537,33 @@ def cmd_key(args: argparse.Namespace) -> int:
     spec = _key_owner(env, saved, args.provider)
     names = [name for name in settings.keychain_names(saved) if name != spec.key_var]
     instead = f"In a container or on a server, set {spec.key_var} in the environment instead."
+    recorded = spec.key_var in settings.keychain_names(saved)
     if args.remove:
         try:
             removed = keychain.remove(spec.key_var)
-            settings.write(path, {**saved, settings.KEYCHAIN: names})
-        except (keychain.KeychainError, settings.SettingsError) as exc:
+        except keychain.KeychainError as exc:
             raise Refused(f"the key was not removed: {exc}") from None
+        if recorded:
+            try:
+                settings.write(path, {**saved, settings.KEYCHAIN: names})
+            except (settings.SettingsError, OSError) as exc:    # the keychain no longer holds it by now
+                raise Refused(f"the key for {spec.title} is out of this computer's keychain, but the settings file "
+                              f"still lists {spec.key_var} as saved there: {_not_written(path, exc)}. Run this "
+                              "again once the file can be written") from None
         print(f"Removed the key for {spec.title} from the keychain." if removed
               else f"There was no key for {spec.title} in the keychain.")
         return 0
     from .local import someone_to_ask       # a real terminal, which on Windows the null device also claims to be
 
     if not someone_to_ask():
-        raise Refused("chronicle key reads the key at a hidden prompt, so run it in your own terminal. It never "
+        raise Refused(f"{program()} key reads the key at a hidden prompt, so run it in your own terminal. It never "
                       "takes a key from a pipe or from the command line.")
+    # The keyring package reaches the keychain. Where this Chronicle does not have it, it is installed here, before
+    # the key is asked for (have_keyring). Where Chronicle was not installed with pip, as in the container, there is
+    # nothing to install it with, and the message below says what to do.
+    if not have_keyring():
+        raise Refused("no key was asked for, and nothing was saved: the keyring package, which reaches this "
+                      f"computer's keychain, could not be installed. {instead}")
     try:
         keychain.ready()                        # said before the key is typed, not after
         value = getpass.getpass(f"Key for {spec.title} ({spec.key_var}), hidden as you type: ").strip()
@@ -403,11 +572,15 @@ def cmd_key(args: argparse.Namespace) -> int:
         if any(ch.isspace() for ch in value) or len(value) > 1000:
             raise Refused("what was typed does not look like one key, so nothing was saved")
         keychain.put(spec.key_var, value)
-        settings.write(path, {**saved, settings.KEYCHAIN: names + [spec.key_var]})
     except keychain.KeychainError as exc:
         raise Refused(f"nothing was saved: {exc}. {instead}") from None
-    except settings.SettingsError as exc:
-        raise Refused(f"nothing was saved: {exc}") from None
+    if not recorded:                            # a key typed again is already on the file's list, which stays as it is
+        try:
+            settings.write(path, {**saved, settings.KEYCHAIN: names + [spec.key_var]})
+        except (settings.SettingsError, OSError) as exc:        # the key is in the keychain by now
+            raise Refused(f"the key is in this computer's keychain, as {spec.key_var}, but the settings file could "
+                          f"not record that it is there, so the service will not read it: {_not_written(path, exc)}. "
+                          f"To take it out again: {program()} key {spec.name} --remove") from None
     print(f"Saved the key for {spec.title} in this computer's keychain, as {spec.key_var}. It is never written to "
           "a file or shown.")
     if spec.key_var in env:
@@ -423,7 +596,7 @@ def add_parsers(sub: Any) -> None:
 
     def parser(name: str, summary: str, func) -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=summary, description=summary)
-        p.add_argument("--store", help="overrides CHRONICLE_STORE_PATH")
+        p.add_argument("--store", help=config.STORE_HELP)
         p.set_defaults(func=func)
         return p
 

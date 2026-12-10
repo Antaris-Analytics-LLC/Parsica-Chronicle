@@ -30,7 +30,7 @@ OPENAI_EFFORTS = ("none", "minimal") + ANTHROPIC_EFFORTS      # the values OpenA
 @dataclass(frozen=True)
 class Provider:
     name: str                               # the word a person sets
-    title: str                              # as a message and docs/background.md name it
+    title: str                              # as a message and docs/background-details.md name it
     wire: str                               # anthropic, bedrock, mantle, responses or chat
     key_var: str                            # its keys: this variable, and this variable with _<LABEL> after it
     key_required: bool = True               # False: it answers without a key, as a server on this machine does
@@ -47,6 +47,12 @@ class Provider:
     def sdk(self) -> str:
         """The package that reaches it."""
         return "anthropic" if self.wire in ("anthropic", "bedrock", "mantle") else "openai"
+
+    @property
+    def extra(self) -> str:
+        """The extra of Chronicle's that brings what reaches it (pyproject.toml): its SDK's own. Amazon Bedrock has
+        one of its own, which brings AWS's library beside the SDK, for signing in with AWS's own credentials."""
+        return "bedrock" if self.wire in ("bedrock", "mantle") else self.sdk
 
     @property
     def base_url_var(self) -> str:

@@ -162,13 +162,13 @@ class EveryPageTests(unittest.TestCase):
 
     def test_the_pages_before_sign_in_carry_the_wordmark_and_nowhere_to_go(self):
         consent = oauth._page("Chronicle: allow access?", "<p>A connector asks.</p>").body.decode()
-        for page in (signin.REFUSED_PAGE, signin.entered_page("/journal.md"), consent):
+        for page in (signin.refused_page(), signin.entered_page("/journal.md"), consent):
             with self.subTest(page=page[:200]):
                 self.assertIn(look.brand_only(), page)
                 self.assertNotIn('class="site-nav"', page)                 # nothing to open before signing in
                 self.assertIn(look.footer(read_only=False), page)
                 self.assertNotIn("Read only.", page)
-        self.assertIn("This sign-in link does not work.", signin.REFUSED_PAGE)
+        self.assertIn("This sign-in link does not work.", signin.refused_page())
         self.assertIn('<meta http-equiv="refresh" content="0; url=/journal.md">', signin.entered_page("/journal.md"))
 
 
@@ -238,7 +238,7 @@ class WordmarkTests(unittest.TestCase):
         letters. A title in letters they do not carry, such as a tag in Hindi or in Vietnamese, is drawn in a font
         of the computer's own and may stand a little taller. The features document says so, so a person measures it
         that way."""
-        text = " ".join((ROOT / "docs" / "features.md").read_text(encoding="utf-8").split())
+        text = " ".join((ROOT / "docs" / "features-details.md").read_text(encoding="utf-8").split())
         self.assertIn("That holds for a title drawn in the pages' own fonts, which carry the Latin and Latin Extended "
                       "letters.", text)
         self.assertIn("is drawn in a font of your computer's own, and may stand a little taller.", text)
@@ -263,7 +263,7 @@ class WordmarkTests(unittest.TestCase):
             page = client.get("/oauth/authorize", params={**ask, "client_id": client_id})
             self.assertEqual(page.status_code, status, page.text)
             pages.append(page.text)
-        pages += [signin.REFUSED_PAGE, signin.entered_page("/journal.md"), signin.file_page("http://127.0.0.1:1/x")]
+        pages += [signin.refused_page(), signin.entered_page("/journal.md"), signin.file_page("http://127.0.0.1:1/x")]
         titles = {html.unescape(re.search(r"<h1>(.*?)</h1>", page, re.S).group(1)) for page in pages}
         self.assertGreaterEqual(len(titles), 11)
         for title in titles:
@@ -629,7 +629,7 @@ class LongWordTests(unittest.TestCase):
 class StaticTests(unittest.TestCase):
     def test_static_serves_the_fonts_and_brand_art_to_anyone_and_nothing_else(self):
         client = TestClient(create_app(make_config()))
-        self.assertEqual(len(look.STATIC_FILES), 10)                        # six fonts, four pieces of brand art
+        self.assertEqual(len(look.STATIC_FILES), 11)                        # six fonts, five pieces of brand art
         for name, media in look.STATIC_FILES.items():
             with self.subTest(name=name):
                 served = client.get(f"/static/{name}")                    # no token, no login
@@ -648,6 +648,7 @@ class StaticTests(unittest.TestCase):
                 self.assertEqual(client.get(f"/static/{name}").status_code, 404)
         named = set(re.findall(r"url\(/static/([^)]*)\)", look.STYLE))
         named |= {address.removeprefix("/static/") for address in (look.WORDMARK, look.MARK, look.MARK_SMALL, look.ICON)}
+        named.add("brand/chronicle-banner.svg")                             # the README's banner, served, shown by no page
         self.assertEqual(named, set(look.STATIC_FILES))                     # every file named is served, and no other
 
     def test_every_other_address_under_static_is_a_404_and_never_a_redirect(self):
@@ -734,8 +735,8 @@ class ChecksumTests(unittest.TestCase):
             if found:
                 rows[found.group(1)] = found.groups()[1:]
         shipped = sorted(path.relative_to(look.STATIC_DIR).as_posix() for path in look.STATIC_DIR.glob("*/*"))
-        self.assertEqual(sorted(rows), shipped)                  # 6 fonts, their 3 licenses, 4 pieces of brand art
-        self.assertEqual(len(shipped), 13)
+        self.assertEqual(sorted(rows), shipped)                  # 6 fonts, their 3 licenses, 5 pieces of brand art
+        self.assertEqual(len(shipped), 14)
         for name, (digest, source, version) in rows.items():
             with self.subTest(name=name):
                 self.assertEqual(digest, hashlib.sha256((look.STATIC_DIR / name).read_bytes()).hexdigest())

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "parsica-chronicle"
-version = "1.0.0b1"
+version = "1.0.0b2"
 description = "Durable memory and a shared journal for AI coding and chat sessions (Claude Code, Claude, ChatGPT and Codex), served over MCP."
 readme = "README.md"
 requires-python = ">=3.12"

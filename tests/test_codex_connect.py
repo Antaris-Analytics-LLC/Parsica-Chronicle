@@ -338,6 +338,30 @@ class ConnectTests(CodexCase):
                                  ["-m", "parsica_chronicle", "mcp", "--store", str(store)])
 
 
+class BridgeEntryTests(unittest.TestCase):
+    """Which tool server in Codex's settings is a Chronicle bridge (codex.is_chronicle): one connect wrote, by any
+    Python, or one that runs the chronicle command itself. Its docstring once named an example in docs/connect.md,
+    which never showed a hand-written entry for Codex."""
+
+    def test_a_bridge_is_told_by_what_it_runs(self):
+        for server, ours in (({"command": sys.executable, "args": ["-m", "parsica_chronicle", "mcp"]}, True),
+                             ({"command": "/old/program/bin/python", "args": ["-m", "parsica_chronicle", "mcp",
+                                                                              "--store", "/somewhere"]}, True),
+                             ({"command": "chronicle", "args": ["mcp"]}, True),
+                             ({"command": "C:\\Tools\\Chronicle.EXE", "args": ["mcp"]}, True),
+                             ({"command": "chronicle", "args": ["serve"]}, False),
+                             ({"command": "npx", "args": ["-y", "some-other-chronicle"]}, False),
+                             ({"command": "chronicle"}, False), ("chronicle mcp", False), (None, False)):
+            with self.subTest(server=server):
+                self.assertIs(codex.is_chronicle(server), ours)
+
+    def test_its_docstring_says_what_it_takes_and_points_at_no_document(self):
+        said = " ".join(codex.is_chronicle.__doc__.split())
+        self.assertIn("(python -m parsica_chronicle mcp)", said)
+        self.assertIn("(chronicle mcp)", said)
+        self.assertNotIn("docs/", said)
+
+
 class TomlStringTests(unittest.TestCase):
     """What connect writes into config.toml as a TOML string: every character as TOML reads it back."""
 

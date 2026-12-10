@@ -419,7 +419,9 @@ class WorkerAcrossProvidersTests(unittest.TestCase):
         self.assertEqual(idle.status()["state"], "off")
         self.assertIn("no API key is configured (ANTHROPIC_API_KEY, OPENAI_API_KEY)", idle.status()["reason"])
 
-    def test_the_check_asks_every_model_through_its_own_provider(self):
+    def check(self, *words, **env):
+        """chronicle enrich --check, with a stand-in for each provider's transport: its exit code, the lines it
+        printed, what went to the error stream, and the models each provider was asked for."""
         sent = {}
 
         def fake_transport(endpoint):
@@ -427,20 +429,80 @@ class WorkerAcrossProvidersTests(unittest.TestCase):
             return sent[endpoint.provider]
 
         env = {"CHRONICLE_STORE_PATH": str(self.ctx.config.store_path), **MIXED,
-               "CHRONICLE_FALLBACK_MODELS": "openai=Some-Model, groq=other-model"}
+               "CHRONICLE_FALLBACK_MODELS": "openai=Some-Model, groq=other-model", **env}
         with mock.patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()) as out, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
                 mock.patch("parsica_chronicle.llm.transport_for", fake_transport), \
                 mock.patch("parsica_chronicle.llm.sdk_missing", return_value=None):
-            code = main(["enrich", "--check"])
-        lines = out.getvalue().strip().split("\n")
+            code = main(["enrich", "--check", *words])
+        self.sent = sent
+        asked = {name: [c["model"] for c in t.calls] for name, t in sent.items()}
+        return code, out.getvalue().strip().split("\n") if out.getvalue() else [], err.getvalue(), asked
+
+    def test_the_check_asks_the_main_model_alone_and_names_the_fallbacks_it_did_not_ask(self):
+        """Every model asked is a paid call, and a fallback costs more for each one. So the check asks the main
+        model, and its last line names the fallbacks it left alone and how to ask them."""
+        code, lines, err, asked = self.check()
+        self.assertEqual((code, err), (0, ""))                              # the groq fallback with no key was not asked
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(lines[0].startswith("claude-haiku-5-5: ok"), lines)
+        self.assertEqual(lines[1], "Only the main model was asked. The fallbacks were not: openai=Some-Model, "
+                                   "groq=other-model. To ask every one, each a paid call: chronicle enrich --check "
+                                   "--fallbacks")
+        self.assertEqual(asked, {"anthropic": ["claude-haiku-5-5"]})
+
+    def test_the_last_line_counts_one_fallback_as_one_and_says_nothing_with_none(self):
+        _code, lines, _err, asked = self.check(CHRONICLE_FALLBACK_MODELS="claude-sonnet-5-5")
+        self.assertEqual(lines[-1], "Only the main model was asked. The fallback was not: claude-sonnet-5-5. To ask "
+                                    "every one, each a paid call: chronicle enrich --check --fallbacks")
+        self.assertEqual(asked, {"anthropic": ["claude-haiku-5-5"]})
+        code, lines, _err, asked = self.check(CHRONICLE_FALLBACK_MODELS="none")
+        self.assertEqual((code, len(lines)), (0, 1), lines)
+        self.assertTrue(lines[0].startswith("claude-haiku-5-5: ok"), lines)
+
+    def test_on_the_defaults_the_three_fallbacks_are_not_paid_for(self):
+        env = {"CHRONICLE_STORE_PATH": str(self.ctx.config.store_path), "CHRONICLE_PROVIDER": "anthropic",
+               "ANTHROPIC_API_KEY": KEY_A}
+        transport = FakeTransport()
+        with mock.patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()) as out, \
+                mock.patch("parsica_chronicle.llm.transport_for", return_value=transport), \
+                mock.patch("parsica_chronicle.llm.sdk_missing", return_value=None):
+            self.assertEqual(main(["enrich", "--check"]), 0)
+        anthropic = providers.PROVIDERS["anthropic"]
+        self.assertEqual(len(anthropic.fallback_models), 3)
+        self.assertEqual([call["model"] for call in transport.calls], [anthropic.model])
+        self.assertIn("The fallbacks were not: " + ", ".join(anthropic.fallback_models) + ".",
+                      out.getvalue())
+
+    def test_with_fallbacks_the_check_asks_every_model_through_its_own_provider(self):
+        code, lines, _err, asked = self.check("--fallbacks")
         self.assertEqual(code, 1)                                           # one model could not be asked
+        self.assertEqual(len(lines), 3, lines)                              # and no line about fallbacks left alone
         self.assertTrue(lines[0].startswith("claude-haiku-5-5: ok"), lines)
         self.assertTrue(lines[1].startswith("openai=Some-Model: ok"), lines)
         self.assertTrue(lines[2].startswith("groq=other-model: error (no API key is configured (GROQ_API_KEY))"), lines)
-        self.assertEqual({name: [c["model"] for c in t.calls] for name, t in sent.items()},
-                         {"anthropic": ["claude-haiku-5-5"], "openai": ["Some-Model"]})
-        self.assertEqual(sent["openai"].calls[0]["api_key"], KEY_B)
+        self.assertEqual(asked, {"anthropic": ["claude-haiku-5-5"], "openai": ["Some-Model"]})
+        self.assertEqual(self.sent["openai"].calls[0]["api_key"], KEY_B)
 
+    def test_models_named_are_the_ones_asked_and_nothing_is_said_of_fallbacks(self):
+        code, lines, _err, asked = self.check("--models", "claude-one, claude-two")
+        self.assertEqual((code, len(lines)), (0, 2), lines)
+        self.assertEqual(asked, {"anthropic": ["claude-one", "claude-two"]})
+
+    def test_fallbacks_goes_with_the_check_alone_and_not_with_models_named(self):
+        code, lines, err, asked = self.check("--fallbacks", "--models", "claude-one")
+        self.assertEqual((code, lines, asked), (2, [], {}))
+        self.assertEqual(err, "chronicle: give --models or --fallbacks, not both: --models names the models the check "
+                              "asks, and --fallbacks has it ask the chain that is set\n")
+        env = {"CHRONICLE_STORE_PATH": str(self.ctx.config.store_path), **MIXED}
+        for mode in ("--compare", "--backfill"):
+            with self.subTest(mode=mode), mock.patch.dict(os.environ, env, clear=True), \
+                    redirect_stdout(io.StringIO()) as out, mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(main(["enrich", mode, "--fallbacks"]), 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(err.getvalue(), "chronicle: --fallbacks goes with --check: it has the check ask "
+                                                 "every fallback too\n")
+            self.assertEqual(self.store.jobs(kind="enrich"), [])            # nothing was queued
 
 if __name__ == "__main__":
     unittest.main()

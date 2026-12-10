@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "parsica-chronicle",
-  "version": "1.0.0b1",
+  "version": "1.0.0b2",
   "description": "One shared journal and durable memory for every Codex and Claude Code session on this computer, kept in a local store only you can read. Ask your session to set up Chronicle, and it does the rest.",
   "license": "Apache-2.0",
   "keywords": [

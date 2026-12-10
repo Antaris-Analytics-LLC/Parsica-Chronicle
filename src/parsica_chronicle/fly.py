@@ -37,7 +37,7 @@ import tomllib
 from pathlib import Path
 from typing import Any, Callable
 
-from . import codex, keychain, local, private
+from . import codex, extras, local, private
 from .place import FLY_APP as _NAME, FLY_REGION as _REGION    # what the settings file takes, and nothing else
 
 CONFIG = "fly.toml"                 # the deploy settings: the repository's, and the person's copy in the store folder
@@ -54,6 +54,13 @@ TRIAL = ("Without a card on it, a Fly.io account is on Fly.io's trial: every mac
          "starts, and the trial ends after 7 days at most. Chronicle's machine is meant to be always on, so it needs "
          "a card there; with one, Fly.io's Free plan gives $5 of use a month.\n"
          "fly cannot tell whether this account has a card: Billing, in Fly.io's dashboard, shows it.")
+
+
+# Said before --new-token hands a service that had a token its new one: the keys of its connectors end with it.
+NEW_TOKEN_ENDS_KEYS = ("This changes the token. Every key that ChatGPT or Claude holds ends when the service takes it, "
+                       "and each asks to connect again, with the new token.")
+NEW_ONE = ("This is about to make a new Chronicle at Fly.io: a paid machine, with a volume for its store, on your "
+           "Fly.io account.")
 
 
 class FlyError(local.LocalError):
@@ -103,17 +110,38 @@ SLEEP: Callable[[float], None] = time.sleep
 
 
 def install_line() -> str:
-    """How Fly.io's own documentation installs fly on this computer."""
+    """How Fly.io's own documentation installs fly on this computer: with Homebrew on a Mac that has Homebrew, with
+    PowerShell on Windows, and with Fly.io's install script anywhere else, a Mac without Homebrew among them. The
+    setup skill's tool gives the same line (skills/setup/chronicle_setup.py), so that a coding agent can install fly
+    before the person runs the guided command."""
+    if sys.platform == "darwin" and not shutil.which("brew"):
+        return INSTALL_ELSEWHERE
     return INSTALL.get(sys.platform, INSTALL_ELSEWHERE)
 
 
 # ---------------------------------------------------------------------- the code and its settings
 
-def code_folder(given: str | None) -> Path:
-    """The copy of Chronicle's code to deploy: a folder that holds the Dockerfile and fly.toml."""
+def code_folder(given: str | None, deployed: bool = False) -> Path:
+    """The copy of Chronicle's code to deploy: a folder that holds the Dockerfile and fly.toml. The one --code
+    names. With none named, the copy this Chronicle was installed from, where the install recorded it and it is
+    still there (extras.code_folder), and the folder is said, since it is what goes to Fly.io.
+
+    Not for a Chronicle that is *deployed* already: a deploy there puts the copy in the place of the code that
+    runs, which is a person's own act, so the copy is named and never chosen for them."""
+    if not given and deployed:
+        raise FlyError("Fly.io builds Chronicle from a copy of its code, and no folder was named with --code. This "
+                       "Chronicle is already deployed, and a deploy puts the copy it is given in the place of the "
+                       "code that runs there, so the copy is not chosen for you: name its folder with --code")
     if not given:
-        raise FlyError("Fly.io builds Chronicle from a copy of its code: name its folder with --code. The setup skill "
-                       "names it for you: it is the plugin's own folder")
+        installed_from, _editable = extras.code_folder()
+        if installed_from is None:
+            raise FlyError("Fly.io builds Chronicle from a copy of its code, and no folder was named with --code. "
+                           "With none named, the copy this Chronicle was installed from is used, and none is "
+                           "recorded for it, or the copy has gone. Name a copy's folder with --code. The setup "
+                           "skill names it for you: it is the plugin's own folder")
+        print(f"No --code was given, so Fly.io builds from the copy this Chronicle was installed from: "
+              f"{installed_from}. To build from another copy, name its folder with --code.")
+        given = str(installed_from)
     folder = Path(given).expanduser().resolve()
     missing = [name for name in ("Dockerfile", CONFIG) if not (folder / name).is_file()]
     if missing:
@@ -163,6 +191,30 @@ def deploy_command(fly: str, code: Path, config: Path, app: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------- asking the person
+
+def confirm_new(store: Path, before: dict[str, Any], token_store: str | None = None) -> None:
+    """The first question of all on a run that would make a new Chronicle at Fly.io: before the place for the token
+    is asked, before anything is made, looked for or signed in to, and before the name and the region. A second
+    Chronicle is the person's money, and the line for Fly.io never asks whether one already runs. So this says what
+    is about to be made and how to connect to one that already runs instead, and asks. Enter is no, and stops here.
+
+    Not asked on a run taken up again, whose app this folder already made. Where no one can be asked, nothing is
+    asked and nothing is made: setup itself stops there and says to run it in a terminal. The line it gives for one
+    that already runs keeps the place for the token the person's own line named."""
+    from . import remote                                     # remote.py imports this module
+
+    made = before.get("fly")
+    if (isinstance(made, dict) and made.get("app")) or not local.someone_to_ask():
+        return
+    instead = local.command_line(store, "cloud", "setup", "--address", "https://NAME.fly.dev",
+                                 *(["--token-store", token_store] if token_store else []))
+    print(NEW_ONE)
+    print("If your Chronicle already runs at Fly.io, made from another computer, do not make another. Connect this "
+          "computer to it instead, with its own name in place of NAME:")
+    print(f"  {instead}")
+    if not remote._yes("Make a new one?", False):
+        raise FlyError(f"no new Chronicle was made. To connect this computer to one that already runs: {instead}")
+
 
 def ask_name() -> str:
     """The app's name, which is also its address: one the person types, or the one offered."""
@@ -237,7 +289,8 @@ def setup(store: Path, args: Any, before: dict[str, Any], where: str) -> tuple[s
 
     made = dict(before.get("fly")) if isinstance(before.get("fly"), dict) else {}
     new_token = bool(getattr(args, "new_token", False))
-    if "deployed" in made.get("done", []) and not new_token:
+    deployed = "deployed" in made.get("done", [])
+    if deployed and not new_token:
         address = f"https://{made['app']}.fly.dev"
         token = local.read_token(store) if local.cloud_address(store) == address else None
         update = (token is not None and getattr(args, "code", None) and local.someone_to_ask()
@@ -245,13 +298,13 @@ def setup(store: Path, args: Any, before: dict[str, Any], where: str) -> tuple[s
                                   False))                    # Enter deploys nothing: an update is the person's act
         if token is not None and not update:
             return address, token, _answers(str(made["app"]), address, token, ANSWER_WAITS[:1]), None
-    code = code_folder(getattr(args, "code", None))
+    code = code_folder(getattr(args, "code", None), deployed)
     again = local.command_line(store, "cloud", "setup", "--host", "fly", "--code", str(code))
     if not local.someone_to_ask():
         raise FlyError("Fly.io's tool signs in in your browser and asks its own questions as it goes, and nothing here "
                        f"can answer them. Run this in your own terminal, not in a Claude Code session: {again}")
     if where == "keychain":
-        local._keychain(keychain.ready)      # before anything is made: Fly.io never holds a token not kept here
+        local.ready_keychain()               # before anything is made: Fly.io never holds a token not kept here
     if before.get("token") not in local.TOKEN_STORES:
         # The place is kept as soon as it is given and can be used, so a run that stops before the
         # token is made does not ask for it again. Only where none is kept yet: a place kept with its token stands
@@ -305,6 +358,8 @@ def setup(store: Path, args: Any, before: dict[str, Any], where: str) -> tuple[s
             raise FlyError("this computer no longer has the token it gave Fly.io, and Fly.io never shows one again. To "
                            "make a new one, run this with --new-token; any other computer connected to it then sets "
                            f"up again: {again} --new-token")
+        if "token" in made.get("done", []):                  # it had one: said before the new one is handed over
+            print(NEW_TOKEN_ENDS_KEYS)
         token = secrets.token_urlsafe(36)
         print("Giving it its token: made here at random, handed to Fly.io as a secret, and never shown.")
         if RUN([fly, "secrets", "import", "--app", app, "--stage"], given=f"CHRONICLE_TOKENS={token}\n") != 0:

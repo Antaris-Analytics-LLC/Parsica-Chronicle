@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from parsica_chronicle import autostart, bridge, keychain, local, quick
+from parsica_chronicle import autostart, bridge, extras, keychain, local, quick
 from parsica_chronicle.config import load
 from parsica_chronicle.engine.ranker import RankerEngine
 from parsica_chronicle.store import Store
@@ -61,6 +61,19 @@ class MemoryKeychain:
 
 # No test may reach a real keychain: every one sees this stand-in unless it puts its own in place.
 keychain.BACKEND = MemoryKeychain()
+
+
+def no_install(argv, timeout):
+    """No test may install a package: picking a provider installs what reaches it (extras.py), and every test sees
+    this in pip's place unless it puts its own stand-in there."""
+    raise AssertionError(f"a test tried to install a package: {argv}")
+
+
+extras.PIP = no_install
+# A message names the program by the bare word chronicle where this computer's PATH finds it, and by its full path
+# where it does not (extras.program). A test's sentences must not hang on where the tests are run, so every test
+# sees the bare word unless it puts its own answer in place.
+extras.BARE = lambda: True
 
 
 class MemoryRegistry:

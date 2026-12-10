@@ -1,0 +1,49 @@
+{
+  "connectors": [
+    {
+      "access": 12,
+      "name": "ChatGPT",
+      "open": true,
+      "refresh": 13,
+      "unused_days": 0
+    },
+    {
+      "access": 18,
+      "name": "Claude",
+      "open": true,
+      "refresh": 19,
+      "unused_days": 89
+    },
+    {
+      "access": 24,
+      "name": "An old connector",
+      "open": true,
+      "refresh": 25,
+      "unused_days": 200
+    },
+    {
+      "access": 30,
+      "name": "Ended by hand",
+      "open": false,
+      "refresh": 31,
+      "unused_days": 0
+    }
+  ],
+  "environment": [
+    "CHRONICLE_HOST",
+    "CHRONICLE_STORE_PATH",
+    "CHRONICLE_TOKENS"
+  ],
+  "host": "chronicle.example.com",
+  "journal": "j_0000000000",
+  "layout": 26,
+  "made_at": "2026-12-08T21:59:43.284602Z",
+  "made_by": "tools/release_fixture.py, with this release's own code on the path",
+  "record": "r_0123456789",
+  "release": "1.0.0b1",
+  "token": {
+    "ends_with": "\n",
+    "file": "local-token",
+    "number": 0
+  }
+}

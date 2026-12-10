@@ -1,0 +1,9 @@
+{
+  "CHRONICLE_CONVERSATION_COPIES": "off",
+  "CHRONICLE_MODEL": "claude-haiku-4-5",
+  "CHRONICLE_PROVIDER": "none",
+  "local": {
+    "backups": "rolling",
+    "token": "file"
+  }
+}

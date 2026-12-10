@@ -57,6 +57,7 @@ does: the cookie is never looked at on a route that writes.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import contextvars
@@ -194,18 +195,27 @@ async def _allowed(config: Config, request: Request, store: Store) -> bool:
     scheme, _, value = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer":
         return False
-    client = await run_in_threadpool(oauth.client_for_token, store, value.strip())
+    client = await run_in_threadpool(oauth.client_for_token, store, value.strip(), config.oauth_idle_days)
     if client is None:
+        # A key this service issued whose grant has ended: what to tell its connector, left for _unauthorized.
+        request.state.key_ended = await run_in_threadpool(oauth.ended_key, store, value.strip())
         return False
     request.state.oauth_client = client
     return True
 
 
 def _unauthorized(config: Config, request: Request) -> Response:
-    """401 with no body; on the Bearer door, the header that tells an OAuth client where the door is."""
-    if request.path_params.get("token") is None:
-        return Response(status_code=401, headers={"WWW-Authenticate": oauth.challenge_header(config)})
-    return Response(status_code=401)
+    """401 with no body; on the Bearer door, the header that tells an OAuth client where the door is. A key this
+    service issued whose grant has ended is told when it ended and why, in that header and in a small body, as
+    RFC 6750 has it (oauth.ended_key). Any other value gets the bare 401: nothing says whether it was ever a key."""
+    if request.path_params.get("token") is not None:
+        return Response(status_code=401)
+    ended = getattr(request.state, "key_ended", None)
+    if ended:
+        return JSONResponse({"error": "invalid_token", "error_description": ended}, status_code=401,
+                            headers={"WWW-Authenticate": oauth.challenge_header(config, ended),
+                                     "Cache-Control": "no-store"})
+    return Response(status_code=401, headers={"WWW-Authenticate": oauth.challenge_header(config)})
 
 
 def _page_limit(raw: str | None) -> int | None:
@@ -323,7 +333,7 @@ def create_app(config: Config, store: Store | None = None, transport: Transport 
             return _unauthorized(config, request)
         stats = await run_in_threadpool(store.stats)
         worker_status = await run_in_threadpool(_worker_health)
-        oauth_counts = await run_in_threadpool(oauth.counts, store)
+        oauth_counts = {**await run_in_threadpool(oauth.counts, store), "idle_days": config.oauth_idle_days}
         # On a person's own computer the answer also names the process, for a person looking at what runs there.
         process = {"pid": os.getpid(), "sign_ins": sign_ins.counts()} if sign_ins is not None else {}
         copies = await run_in_threadpool(_copies_health)
@@ -563,7 +573,7 @@ def create_app(config: Config, store: Store | None = None, transport: Transport 
             return Response(status_code=503, headers={"Cache-Control": "no-store"})
         entered = sign_ins.enter(request.query_params.get("code", ""))
         if entered is None:
-            return HTMLResponse(signin.REFUSED_PAGE, status_code=403, headers=signin.PAGE_HEADERS)
+            return HTMLResponse(signin.refused_page(), status_code=403, headers=signin.PAGE_HEADERS)
         value, path = entered
         log.info("a browser was signed in with a one-time link")
         response = HTMLResponse(signin.entered_page(path), headers=signin.PAGE_HEADERS)
@@ -608,16 +618,37 @@ def create_app(config: Config, store: Store | None = None, transport: Transport 
     ]
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette):
+        for line in config.skipped:                          # a setting from another version, safe to skip
+            log.warning("settings: %s", line)
+        # Before anyone is answered: a static token that is gone or changed ends the grants approved before it,
+        # and a grant that went its days with no call ends as idle.
+        await run_in_threadpool(oauth.end_grants_of_a_token_gone, store, config.tokens)
+        await run_in_threadpool(oauth.end_idle_grants, store, config.oauth_idle_days)
         await run_in_threadpool(engine.warm)
         worker.start()
         if keeper is not None:
             keeper.start()
+        idle_looks = asyncio.create_task(_idle_looks()) if config.oauth_idle_days else None
         try:
             yield
         finally:
+            if idle_looks is not None:
+                idle_looks.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await idle_looks
             if keeper is not None:
                 await run_in_threadpool(keeper.stop)
             await run_in_threadpool(worker.stop)
+
+    async def _idle_looks() -> None:
+        """While the service runs: a look, every so often, for grants that went their days with no call, so that
+        chronicle oauth list shows one as ended without a restart. A look that fails is logged and tried again."""
+        while True:
+            await asyncio.sleep(oauth.IDLE_LOOK_SECONDS)
+            try:
+                await run_in_threadpool(oauth.end_idle_grants, store, config.oauth_idle_days)
+            except Exception as exc:  # noqa: BLE001 - a look never takes the service down
+                log.error("oauth: the look for idle grants failed: %s", type(exc).__name__)
 
     app = Starlette(routes=routes, lifespan=lifespan)
     if local is not None:

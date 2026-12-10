@@ -4,6 +4,8 @@
     python3 chronicle_setup.py install   [--token-store file|keychain] [--backups rolling|all|manual]
                                          [--port N] [--no-login-start] [--store FOLDER] [--python PATH]
                                          [--no-claude | --claude-hooks] [--codex | --codex-project FOLDER]
+                                         [--cloud] [--host fly|render]
+    python3 chronicle_setup.py fly
     python3 chronicle_setup.py status    [--store FOLDER]
     python3 chronicle_setup.py remove    [--store FOLDER] [--codex-project FOLDER]
 
@@ -33,6 +35,12 @@ rebuilds a program folder whose Python has gone. status says what is set up, and
 service and takes the login entry and Claude Code's and Codex's connections away; the store, the answers and the
 program folder stay where they are.
 
+With --cloud, or with --host, which names where the person's Chronicle in the cloud runs, install sets up no service
+on this computer: it puts the program in place, connects Claude Code and Codex, and ends with the one line the
+person runs in their own terminal, where the token is made or pasted. With --host that line carries it, and never
+asks where their Chronicle runs. fly says whether Fly.io's own tool is on this computer, and gives the line Fly.io's
+documentation installs it with when it is not, so that it can be installed before the person runs their line.
+
 This file runs on any Python 3.8 or newer and uses only the standard library, so that it can say what is missing on
 a computer whose Python is older than Chronicle needs. It never reads, prints or asks for the token.
 """
@@ -57,8 +65,17 @@ FOLDER = ".chronicle"                   # the store folder, in the home folder, 
 PROGRAM = "program"                     # Chronicle's program folder, inside the store folder
 LOG = "setup.log"                       # in the store folder: everything the last install printed
 SERVER = "chronicle"                    # the name Claude Code knows Chronicle's tool server by
+# What takes the Claude Code plugin itself away, in a terminal: the plugin's name, at the marketplace's name.
+PLUGIN_REMOVE = "claude plugin uninstall parsica-chronicle@parsica-chronicle"
 TOKEN_STORES = ("file", "keychain")
 BACKUPS = ("rolling", "all", "manual")
+HOSTS = ("fly", "render")               # where a Chronicle in the cloud runs, as chronicle cloud setup --host takes it
+# Fly.io's own tool, for a Chronicle at Fly.io: its two names, and the lines Fly.io's documentation gives to install
+# it (https://fly.io/docs/flyctl/install/, December 2026), as the program has them too (fly.py).
+FLY_NAMES = ("fly", "flyctl")
+FLY_INSTALL_BREW = "brew install flyctl"                                                # a Mac that has Homebrew
+FLY_INSTALL_WINDOWS = 'powershell -Command "iwr https://fly.io/install.ps1 -useb | iex"'
+FLY_INSTALL_SCRIPT = "curl -L https://fly.io/install.sh | sh"                           # anywhere else
 # Where chronicle local setup's own advice on connecting a tool begins. This file does the connecting itself, so
 # the advice is left out of what it shows.
 NEXT_STEPS = "\nNext, connect a tool to it."
@@ -97,6 +114,11 @@ def which(name):
     return shutil.which(name)
 
 
+def which_in(name, folder):
+    """The full path of a program in one folder, or None. Tests put a stand-in here."""
+    return shutil.which(name, path=str(folder))
+
+
 def exists(path):
     """Whether a file is there. Tests put a stand-in here."""
     return os.path.exists(str(path))
@@ -119,19 +141,42 @@ def last_lines(text, count=6):
     return "\n".join(lines[-count:])
 
 
+# What PowerShell reads as one plain word wherever it stands in a line, and every mark it takes for a single quote
+# and for a double one: the program's own rule, word for word (extras.py), which a test holds the two to.
+PLAIN = re.compile(r"[\w\\/:.\-~=+%\[\]@]+")
+SINGLE = "'\u2018\u2019\u201a\u201b"
+DOUBLE = '"\u201c\u201d\u201e'
+
+
+def powershell(word):
+    """One word of a line as PowerShell needs it. A plain word stays as it is. A word with a space or another mark
+    of PowerShell's own goes in double quotes, as Windows programs read their command line. Inside those, a dollar
+    sign or a backquote would still be read as PowerShell's, so a word with one goes in single quotes, where
+    nothing is, with each single quote in it doubled."""
+    if PLAIN.fullmatch(word) and not word.startswith("@"):
+        return word
+    # A backslash at the end of a quoted word would take the closing quote with it on its way to the program, so
+    # each one there is doubled, as Windows programs read their command line.
+    ending = "\\" * (len(word) - len(word.rstrip("\\")))
+    if any(mark in word for mark in "$`" + DOUBLE):
+        return "'" + "".join(mark * 2 if mark in SINGLE else mark for mark in word) + ending + "'"
+    return '"' + word + ending + '"'
+
+
 def join(argv):
-    """A command as a person would type it on this system."""
+    """A command as a person would type it on this system: in a POSIX shell, or on Windows in PowerShell, which
+    Windows opens as its terminal."""
     words = [str(word) for word in argv]
-    return subprocess.list2cmdline(words) if PLATFORM == "win32" else shlex.join(words)
+    return " ".join(powershell(word) for word in words) if PLATFORM == "win32" else shlex.join(words)
 
 
 def to_type(argv):
-    """A command a person types as a line of its own. On Windows that is in PowerShell, which Windows opens as its
-    terminal: there a line that begins with a quoted path, as one does when a folder on the way has a space in its
-    name, is read as text and not run, so such a line has PowerShell's call operator, & and a space, in front.
-    Anywhere else, and with no quote first, the line is join()'s."""
+    """A command a person types as a line of its own. In PowerShell a line that begins with a quoted path, as one
+    does when a folder on the way has a space in its name, is read as text and not run, so such a line has
+    PowerShell's call operator, & and a space, in front. Anywhere else, and with no quote first, the line is
+    join()'s."""
     line = join(argv)
-    return "& " + line if PLATFORM == "win32" and line.startswith('"') else line
+    return "& " + line if PLATFORM == "win32" and line[:1] in ('"', "'") else line
 
 
 # ---------------------------------------------------------------------- this copy of the code
@@ -528,6 +573,63 @@ def disconnect_claude(program, store):
     return "Chronicle's connection was removed"
 
 
+# ---------------------------------------------------------------------- Fly.io's own tool
+
+def fly_folders(env=None):
+    """The folders Fly.io's own installers put fly in, in the order they are looked in: the bin folder of
+    $FLYCTL_INSTALL when it is set, then .fly/bin in the home folder, as the program looks in them too (fly.py)."""
+    env = os.environ if env is None else env
+    named = (env.get("FLYCTL_INSTALL") or "").strip()
+    folders = [Path(named).expanduser() / "bin"] if named else []
+    home = Path.home() / ".fly" / "bin"
+    return folders if home in folders else folders + [home]
+
+
+def find_fly():
+    """Fly.io's own tool on this computer, fly or flyctl, its other name: on the PATH, or else in a folder Fly.io's
+    installers put it in, where the person's line finds it too. None when it is not there."""
+    for name in FLY_NAMES:
+        found = which(name)
+        if found:
+            return found
+    for folder in fly_folders():
+        for name in FLY_NAMES:
+            found = which_in(name, folder)
+            if found:
+                return found
+    return None
+
+
+def fly_install_line():
+    """The line Fly.io's own documentation gives to install fly on this system: Homebrew's on a Mac that has
+    Homebrew, PowerShell's on Windows, and Fly.io's install script anywhere else."""
+    if PLATFORM == "win32":
+        return FLY_INSTALL_WINDOWS
+    if PLATFORM == "darwin" and which("brew"):
+        return FLY_INSTALL_BREW
+    return FLY_INSTALL_SCRIPT
+
+
+def say_fly():
+    """Say whether Fly.io's own tool is on this computer: where it is, or the line that installs it and the one that
+    looks again. Whether it was found."""
+    found = find_fly()
+    if found:
+        say("Fly.io", "its own tool, fly, is on this computer: %s" % found)
+        return True
+    say("Fly.io", "its own tool, fly, is not on this computer: not on the PATH, nor in %s, where Fly.io's installer "
+                  "puts it. Chronicle's line for Fly.io stops without it. Fly.io's own documentation installs it "
+                  "with:" % " or ".join(str(folder) for folder in fly_folders()))
+    print("  " + fly_install_line())
+    print("Run that line, then this one, which looks again:")
+    print("  " + to_type([sys.executable, Path(__file__).resolve(), "fly"]))
+    return False
+
+
+def cmd_fly(args):
+    return 0 if say_fly() else 1
+
+
 # ---------------------------------------------------------------------- the commands
 
 def keep_answers(program, store, given):
@@ -555,8 +657,9 @@ def start_again(program, store):
 
 def cmd_install(args):
     store = store_of(args)
-    cloud = args.cloud or cloud_address(store) is not None
-    if args.cloud and local_here(store):
+    asked = args.cloud or args.host is not None         # --host names where it runs in the cloud, so it is one too
+    cloud = asked or cloud_address(store) is not None
+    if asked and local_here(store):
         raise SetupError("Chronicle runs on this computer as a local service, in %s. One store folder is one or the "
                          "other. To connect this computer to a Chronicle in the cloud instead, first run this file's "
                          "remove: it keeps the store and everything in it." % store)
@@ -699,15 +802,34 @@ def _cloud_next(program, store, chronicle, store_words, args, claude_ok, codex_o
         print("Next:")
         print("- Start a new Claude Code session. It opens with the journal and has Chronicle's tools.")
         return 0 if code == 0 and claude_ok and codex_ok else 1
+    host = args.host
     words = [chronicle, "cloud", "setup"] + store_words
+    if host:
+        words += ["--host", host]                       # the person said where it runs: their line never asks
     if args.token_store:
         words += ["--token-store", args.token_store]
-    words += ["--code", SOURCE]                         # what Fly.io builds it from, when it runs there
+    if host != "render":
+        words += ["--code", SOURCE]                     # what Fly.io builds it from, when it runs there
+    if host == "fly":
+        say_fly()                                       # said first: fly is installed before the line is run
+        print("")
     print("One step is yours, in your own terminal, not in this session, so the token never passes through the "
           "conversation. Open a terminal and run:")
     print("  " + to_type(words))
-    print("It asks where your Chronicle runs. At Render it asks for its web address, then for its token at a hidden "
-          "prompt, and checks both. At Fly.io it makes it for you with Fly.io's own tool, and nothing is pasted.")
+    fly_words = "At Fly.io it makes it for you with Fly.io's own tool, and nothing is pasted."
+    render_words = "At Render it asks for its web address, then for its token at a hidden prompt, and checks both."
+    not_made = "If it is not made there yet, press Enter at the address, and it says how to make it."
+    if host == "fly":
+        print("It is the line for Fly.io, so it does not ask where your Chronicle runs. " + fly_words)
+        # A second app at Fly.io is the person's money, so the line asks before it makes one. This says so first.
+        print("Before it makes anything it asks \"Make a new one?\": a new Chronicle is a paid machine on your "
+              "Fly.io account, and pressing Enter there makes nothing. If yours already runs, made from another "
+              "computer, answer no: it then gives the line that connects this computer to yours.")
+    elif host == "render":
+        print("It is the line for Render, so it does not ask where your Chronicle runs. " + render_words + " "
+              + not_made)
+    else:
+        print("It asks where your Chronicle runs. " + fly_words + " " + render_words)
     print("")
     print("Next:")
     print("- After that, start a new Claude Code session. It opens with the journal and has Chronicle's tools.")
@@ -818,8 +940,8 @@ def cmd_remove(args):
     if program.exists():
         say("Program", "%s is still there. It holds Chronicle's program and none of your data; delete it if you "
                        "want the space back." % program)
-    say("Plugin", "its hooks do nothing now, until Chronicle is set up again. The plugin itself is removed in Claude "
-                  "Code with /plugin, or in Codex with /plugins")
+    say("Plugin", "its hooks do nothing now, until Chronicle is set up again. The plugin itself is removed with %s, "
+                  "in a terminal, or in Codex with /plugins" % PLUGIN_REMOVE)
     return 0
 
 
@@ -851,7 +973,13 @@ def parser():
     p.add_argument("--cloud", action="store_true",
                    help="connect to your Chronicle in the cloud instead of running one here: the program and the "
                         "connections, and then one line for you to run in your own terminal")
+    p.add_argument("--host", choices=HOSTS,
+                   help="where your Chronicle in the cloud runs, fly for Fly.io or render for Render: a cloud install "
+                        "whose line for your own terminal carries it, and never asks where it runs")
     p.set_defaults(func=cmd_install)
+    p = actions.add_parser("fly", help="whether Fly.io's own tool, fly, is on this computer, and the line Fly.io's "
+                                       "documentation installs it with when it is not")
+    p.set_defaults(func=cmd_fly)
     p = actions.add_parser("status", help="what is set up, and whether it runs")
     p.add_argument("--store", help=store_help)
     p.set_defaults(func=cmd_status)

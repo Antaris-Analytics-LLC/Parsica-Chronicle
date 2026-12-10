@@ -6,6 +6,7 @@ for this computer's own address and no other. The last class runs the real servi
 Home folders and stores are temporary folders only, and nothing leaves the computer.
 """
 
+import contextlib
 import getpass
 import hashlib
 import io
@@ -30,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from parsica_chronicle import bridge, codex, keychain, local, outbox, place, quick, remote, settings, web
+from parsica_chronicle import bridge, codex, extras, keychain, local, outbox, place, quick, remote, settings, web
 from parsica_chronicle.__main__ import main
 from parsica_chronicle.store import Store
 
@@ -319,6 +320,76 @@ class SetupTests(RemoteCase):
         self.assertEqual(seen[:2], [("address kept", other.address, None),       # the address first, no token
                                     ("token kept", other.address, None)])        # then its own token
         self.assertEqual(local.read_token(self.store), "other-" + TOKEN)
+
+    def no_keyring(self, pip):
+        """A Chronicle that lacks the keyring package, with *pip* standing in for the install. Nothing is installed."""
+        stack = contextlib.ExitStack()
+        for patcher in (mock.patch.object(keychain, "BACKEND", None), mock.patch.dict("sys.modules", {"keyring": None}),
+                        mock.patch.object(extras, "PIP", pip),
+                        mock.patch.object(extras, "missing",
+                                          lambda extra: ["keyring>=25,<26"] if extra == "keychain" else [])):
+            stack.enter_context(patcher)
+        return stack
+
+    CANNOT = ("the token was not put in this computer's keychain: the keyring package, which reaches it, could not "
+              "be installed. To keep the token in a file instead, run this again with --token-store file")
+
+    def test_the_keychain_installs_what_reaches_it_before_the_token_is_pasted(self):
+        """--token-store keychain at Render, on a Chronicle that lacks the keyring package: it is installed first,
+        the way chronicle key installs it, before the address is looked at or the token is asked for."""
+        chain, before = MemoryKeychain(), []
+
+        def pip(argv, timeout):
+            before.append((list(self.pasted), list(self.cloud.asked)))
+            sys.modules["keyring"] = chain                      # an install that works leaves a keyring to import
+            return 0, "Successfully installed\n"
+
+        with self.no_keyring(pip):
+            code, out, err = self.command("cloud", "setup", "--address", self.cloud.address,
+                                          "--token-store", "keychain")
+            self.assertEqual((code, err), (0, ""), out)
+            self.assertEqual(before, [([], [])])                # once, with nothing pasted and nothing asked yet
+            self.assertIn("Installing what reaches this computer's keychain: keyring>=25,<26", out)
+            self.assertEqual(chain.saved, {(keychain.SERVICE, local.token_name(self.store)): TOKEN})
+        self.assertFalse((self.store / local.TOKEN_FILE).exists())
+
+    def test_a_keyring_that_cannot_be_installed_stops_it_before_the_token_is_pasted(self):
+        with self.no_keyring(lambda argv, timeout: (1, "ERROR: no network\n")):
+            code, _out, err = self.command("cloud", "setup", "--address", self.cloud.address,
+                                           "--token-store", "keychain")
+        self.assertEqual(code, 2)
+        self.assertIn(self.CANNOT, err)
+        self.assertEqual((self.pasted, self.cloud.asked), ([], []))             # nobody pasted, nothing was looked at
+        self.assertIsNone(local.cloud_address(self.store))
+        self.assertEqual(local.chosen(self.store), {})
+
+    def test_a_keyring_that_cannot_be_installed_leaves_a_connection_as_it_was(self):
+        """A computer connected already, its token in a file: another address with the keychain named, and no
+        install. The connection it had is still whole."""
+        self.assertEqual(self.set_up()[0], 0)
+        other = FakeCloud(token="other-" + TOKEN)
+        self.addCleanup(other.close)
+        self.token_to_paste, self.pasted = "other-" + TOKEN, []
+        with self.no_keyring(lambda argv, timeout: (1, "ERROR: no network\n")):
+            code, _out, err = self.command("cloud", "setup", "--address", other.address, "--token-store", "keychain")
+        self.assertEqual(code, 2)
+        self.assertIn(self.CANNOT, err)
+        self.assertEqual((self.pasted, other.asked), ([], []))
+        self.assertEqual(local.chosen(self.store), {"token": "file", "cloud": self.cloud.address})
+        self.assertEqual(local.read_token(self.store), TOKEN)
+
+    def test_the_keychain_chosen_at_the_question_is_made_ready_before_anything_is_kept(self):
+        """With nothing named, where the token goes is asked after it is pasted and checked. A keychain that cannot
+        be reached is said then, before the address or the token is kept."""
+        with self.no_keyring(lambda argv, timeout: (1, "ERROR: no network\n")), \
+                mock.patch.object(local, "_answer", lambda prompt: "2"):
+            code, _out, err = self.command("cloud", "setup", "--address", self.cloud.address)
+        self.assertEqual(code, 2)
+        self.assertIn(self.CANNOT, err)
+        self.assertEqual(len(self.pasted), 1)
+        self.assertIsNone(local.cloud_address(self.store))
+        self.assertEqual(local.chosen(self.store), {})
+        self.assertFalse((self.store / local.TOKEN_FILE).exists())
 
     def test_the_token_is_asked_for_only_after_chronicles_own_challenge(self):
         for challenge in (None, 'Basic realm="chronicle"', "Bearer",
@@ -1215,7 +1286,7 @@ class BridgeAndHookTests(RemoteCase):
         self.assertEqual(len(self.cloud.asked), 3)
 
     def test_connect_md_says_what_a_hook_does_when_the_settings_cannot_be_read(self):
-        text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "connect.md").read_text("utf-8").split())
+        text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "connect-details.md").read_text("utf-8").split())
         for said in ("**Settings that cannot be read just then.**", "reads them again for a quarter of a second",
                      "kept aside", "the Chronicle the settings name then", "says which Chronicle",
                      "After `chronicle local remove` or `chronicle cloud remove`, nothing kept aside is filed or sent",
@@ -1572,7 +1643,7 @@ class BridgeAndHookTests(RemoteCase):
     def test_after_remove_nothing_is_sent_and_a_session_is_told_why(self):
         self.assertEqual(self.command("cloud", "remove")[0], 0)
         answer = json.loads(bridge.Bridge(self.store).handle(line(LIST)))
-        self.assertEqual(answer["error"]["message"], bridge.REMOVED_CLOUD_TOOLS)
+        self.assertEqual(answer["error"]["message"], bridge.removed_cloud_tools())
         code, printed = self.hook("start")
         self.assertEqual(json.loads(printed)["hookSpecificOutput"]["additionalContext"], bridge.REMOVED_NOTE)
         self.assertEqual(self.cloud.asked, [])

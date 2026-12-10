@@ -24,6 +24,7 @@ import time
 from typing import Callable
 
 from . import look
+from .extras import program
 
 LINK_SECONDS = 60                       # how long a sign-in link can be used
 SESSION_SECONDS = 12 * 60 * 60          # how long a browser stays signed in
@@ -47,11 +48,15 @@ def _page(heading: str, body: list[str], head: list[str] | None = None, *, inlin
                       look.footer(read_only=False, inline=inline), "</div>", "</body>", "</html>"]) + "\n"
 
 
-REFUSED_PAGE = _page("This Link Does Not Work", [
-    "<p>This sign-in link does not work. A link works once, and for one minute.</p>",
-    "<p>For a new one, run: <code>chronicle local open</code></p>",
-    "<p>If you did not use this link yourself, run <code>chronicle local stop</code> and then "
-    "<code>chronicle local start</code>. That signs every browser out.</p>"])
+def refused_page() -> str:
+    """What a browser gets for a link that does not work, with the lines that make a new one and that sign every
+    browser out. Each names the program as this computer finds it (extras.program)."""
+    chronicle = html.escape(program())
+    return _page("This Link Does Not Work", [
+        "<p>This sign-in link does not work. A link works once, and for one minute.</p>",
+        f"<p>For a new one, run: <code>{chronicle} local open</code></p>",
+        f"<p>If you did not use this link yourself, run <code>{chronicle} local stop</code> and then "
+        f"<code>{chronicle} local start</code>. That signs every browser out.</p>"])
 
 
 def entered_page(path: str) -> str:

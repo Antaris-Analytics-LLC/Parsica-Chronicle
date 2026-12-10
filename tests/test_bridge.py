@@ -957,7 +957,7 @@ class NoHomeHookTests(unittest.TestCase):
         self.assertEqual(self.hook(lambda: main(["mcp"])), (2, self.SAID, b""))
 
     def test_connect_md_says_what_such_a_hook_does(self):
-        text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "connect.md").read_text(
+        text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "connect-details.md").read_text(
             encoding="utf-8").split())
         self.assertIn("**No store folder to be found.** With no store folder named (no `--store` and no "
                       "`CHRONICLE_STORE_PATH`) and no home folder to be found, the hook cannot tell which store "

@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from parsica_chronicle import providers, settings
+from parsica_chronicle import extras, providers, settings
 from parsica_chronicle.config import NO_KEY, ApiKey, ConfigError, Target
 from parsica_chronicle.llm import (BedrockTransport, CallError, KeyRing, Link, ModelChain, NoKeys, claude_name,
                                    cost_usd, sdk_missing, transport_for)
@@ -213,7 +213,9 @@ class WireTests(unittest.TestCase):
                 with mock.patch.dict(sys.modules, blocked), self.assertRaises(CallError) as caught:
                     send(transport, key=NO_KEY, model="anthropic.claude-haiku-5-5")
                 self.assertEqual(caught.exception.kind, "key")
-                self.assertIn('pip install "parsica-chronicle[bedrock]"', str(caught.exception))
+                self.assertIn(f"needs boto3, which is not installed ({extras.how('bedrock')}); or set a Bedrock API "
+                              "key", str(caught.exception))
+                self.assertIn("it comes with Chronicle's bedrock extra", str(caught.exception))
                 self.assertEqual(self.wire.requests, [])
 
     def test_with_a_key_awss_library_is_not_needed(self):
@@ -235,7 +237,8 @@ class WireTests(unittest.TestCase):
                 with mock.patch.dict(sys.modules, {"anthropic": None}), self.assertRaises(CallError) as caught:
                     send(transport, key=NO_KEY, model="anthropic.claude-haiku-5-5")
                 self.assertEqual(caught.exception.kind, "key")
-                self.assertIn('the anthropic package is not installed (pip install "parsica-chronicle[anthropic]")',
+                self.assertIn(extras.not_installed("anthropic"), str(caught.exception))
+                self.assertIn("the anthropic package is not installed (it comes with Chronicle's anthropic extra",
                               str(caught.exception))
                 self.assertNotIn("boto3", str(caught.exception))
                 self.assertEqual(self.wire.requests, [])

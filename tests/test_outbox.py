@@ -181,7 +181,7 @@ class WindowsCountTests(unittest.TestCase):
         self.assertEqual(outbox.windows_length(Path(WIDE)), 2)
 
     def test_connect_md_says_how_windows_counts(self):
-        text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "connect.md").read_text(
+        text = " ".join((Path(__file__).resolve().parent.parent / "docs" / "connect-details.md").read_text(
             encoding="utf-8").split())
         self.assertIn("Windows takes a path of 259 characters at most, and it counts a letter past the basic plane, "
                       "such as an emoji, as two. No path the outbox makes is longer by that count, whatever the store "

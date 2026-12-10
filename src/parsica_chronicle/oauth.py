@@ -1,8 +1,10 @@
 """OAuth 2.1 for the one caller that cannot carry a token: the ChatGPT connector.
 
 A minimal authorization server inside the service, for one user. Nothing here replaces the
-static tokens: every other caller keeps its door, and a rotation of the static tokens leaves
-issued tokens untouched. The routes, all on the service's own host:
+static tokens: every other caller keeps its door. A grant is approved with a static token as its
+password, so when a static token is changed or taken away, every grant still open ends: the service
+sees it as it starts (end_grants_of_a_token_gone) and each connector asks to connect again, with a
+token that still opens the service. The routes, all on the service's own host:
 
     GET  /.well-known/oauth-protected-resource        RFC 9728, public: who the authorization server is
     GET  /.well-known/oauth-protected-resource/mcp     the same, at the path-specific address for /mcp
@@ -16,10 +18,20 @@ issued tokens untouched. The routes, all on the service's own host:
 Issued tokens are random, kept as SHA-256 hashes only, with an expiry and a revoked mark, never
 deleted. They open /mcp and /health and nothing else: app._authorized asks client_for_request
 for them after the static tokens. An access token never expires: a grant
-lasts until it is revoked, from the server's command line or by its client. A refresh token still comes with it
+lasts until it is revoked, from the server's command line, by its client, by a static token that
+is gone, by a restore that cannot keep the keys (backup.apply_pending_restore), or by going unused: a
+grant no key of which was presented for CHRONICLE_OAUTH_IDLE_DAYS days, 90 unless the setting says
+otherwise, ends by itself
+(end_idle_grants). A connector in use never notices, and no client has to refresh anything for it. The days
+count from the start where the rule is new to a store or gets stricter, never from before it (IDLE_RULE), so
+an update that brings the rule, or a stricter number, ends no key that day.
+A refresh token still comes with it
 and still rotates, for a client that asks; a refresh closes the access tokens it replaces ten
 minutes later. A code presented twice, or a refresh token presented after its rotation,
-revokes its whole grant, as OAuth 2.1 asks. The approval page runs no script,
+revokes its whole grant, as OAuth 2.1 asks. However a grant ends, it says why wherever the ending is
+met (REASONS): in the 401 its connector gets back, in the answer to a refresh, in `oauth list`, in the
+log, and on the page right after a good token when that connector connects again (_ended_page).
+The approval page says none of it: it is shown before any token is given. It runs no script,
 loads nothing, escapes every word a client registered, and compares the password with
 compare_digest against the configured tokens; a wrong password counts toward a per-address
 limit. Its policy lets the form post to this host and lets the browser follow the approval
@@ -71,6 +83,52 @@ MOST_REDIRECTS = 10
 TOKEN_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
 TOKEN_LENGTH = 43                       # secrets.token_urlsafe(32)
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+# What the service remembers of the static tokens it started with, under this key of the store's meta table: a slow
+# salted hash of each (PBKDF2), never a token. The next start reads it to see whether one is gone.
+TOKEN_MARKS = "oauth_token_marks"
+MARK_ROUNDS = 600_000                   # of PBKDF2 with HMAC-SHA256, for each token, once at each start
+MOST_ROUNDS = 10_000_000                # a kept mark that asks for more than this was not written by this program
+BY_TOKEN = "token"                      # a grant's revoked_by, when a static token that is gone ended it
+BY_RECORD = "record"                    # when what the service kept of its tokens could not be read
+BY_IDLE = "idle"                        # when it went CHRONICLE_OAUTH_IDLE_DAYS days with no call
+BY_RESTORE = "restore"                  # when a copy of the store was put back and the keys could not be kept
+BY_REUSE = "reuse"                      # when a code or a refresh token of it was presented a second time
+BY_CLIENT = "client"                    # when its connector ended it (RFC 7009)
+BY_OPERATOR = "operator"                # when the person ended it, from the service's command line
+# Why a grant ended, in words for the person, by its revoked_by: each stands after "ended on DAY: ", so it starts
+# small and ends without a full stop. Idle is said with its own number of days (reason). None holds a double quote
+# or a backslash: one goes into a header between quotes (challenge_header).
+REASONS = {
+    BY_TOKEN: "the Chronicle token was changed or taken away",
+    BY_RECORD: "the service could not read its record of its tokens, so it ended every key to be safe",
+    BY_RESTORE: "a copy of the store was put back and the keys could not be kept",
+    BY_REUSE: "a key of it that works once was presented a second time, as a copied key would be",
+    BY_CLIENT: "its connector ended it",
+    BY_OPERATOR: "it was ended by hand, from the service's command line",
+}
+IDLE_REASON = "it had no call for {days} days"
+IDLE_REASON_ALONE = "it went too long with no call"         # where the times that give the days were not kept
+NO_REASON = "the reason was not kept"
+CONNECT_AGAIN = "Connect again, with the token."
+EARLY_DAYS = 7                          # how long before a grant ends as idle the log says that it will
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+          "November", "December")
+IDLE_LOOK_SECONDS = 3600.0              # how often a running service looks for grants that went idle
+# What the service remembers of the rule that ends idle grants, under this key of the store's meta table: its days,
+# null for the rule switched off, and the time the days count from at the earliest. A grant's days count from its
+# last call or from that time, whichever is later. The time is set to now where the rule is new to a store, where it
+# was off and is on, and where its days get fewer; more days, or the same, leave it alone. So a version that brings
+# the rule to a store, or a setting that makes it stricter, never ends a key for the days before it.
+IDLE_RULE = "oauth_idle_rule"
+# A grant's last call, in SQL: the newest use of any of its keys, and for one never used, when it was approved.
+_LAST_CALL = "coalesce((SELECT max(t.last_used_at) FROM oauth_tokens t WHERE t.grant_id = oauth_grants.id), approved_at)"
+# The same, in a query that names the grant g and one of its tokens t.
+_LAST_CALL_G = "coalesce((SELECT max(u.last_used_at) FROM oauth_tokens u WHERE u.grant_id = g.id), g.approved_at)"
+# What this process has already said in the log, so each is said once and not at every look or every call: the
+# grants a key of which was presented after they ended, and the grants about to end as idle, each with the day.
+_SAID_LOCK = threading.Lock()
+_SAID_PRESENTED: set[tuple[str, str]] = set()
+_SAID_EARLY: set[tuple[str, str, str]] = set()
 
 # The approval page: the style every page shares (look.py) with a form on it, and the shared policy but for what a
 # form needs: posting to this host, and the browser following the approval's redirect to the registered
@@ -126,12 +184,48 @@ def resource_id(config: Config) -> str:
     return f"https://{config.host}/mcp"
 
 
-def challenge_header(config: Config) -> str:
+def challenge_header(config: Config, ended: str | None = None) -> str:
     """What a 401 from /mcp carries, so a client finds the door (MCP authorization, RFC 9728). A service
-    with no public hostname has no door to point at, and its challenge is the bare scheme."""
-    if not config.host:
-        return "Bearer"
-    return f'Bearer resource_metadata="{issuer(config)}/.well-known/oauth-protected-resource"'
+    with no public hostname has no door to point at, and its challenge is the bare scheme. *ended* is what to say
+    of a key this store issued whose grant has ended (key_ended): it goes out as RFC 6750's invalid_token with its
+    description, after the door, so a client that reads only the door reads what it always did."""
+    parts = []
+    if config.host:
+        parts.append(f'resource_metadata="{issuer(config)}/.well-known/oauth-protected-resource"')
+    if ended:
+        said = "".join(c for c in ended if " " <= c <= "~" and c not in '"\\')
+        parts += ['error="invalid_token"', f'error_description="{said}"']
+    return "Bearer " + ", ".join(parts) if parts else "Bearer"
+
+
+def day(stamp: str | None) -> str:
+    """A kept time as the day a person reads, in UTC: the day of the month, then the month's name and the year."""
+    when = parse_iso(stamp)
+    return f"{when.day} {MONTHS[when.month - 1]} {when.year}" if when else "a day that was not kept"
+
+
+def reason(by: str | None, revoked_at: str | None = None, last_call: str | None = None) -> str:
+    """Why a grant ended, in words, from its revoked_by. An idle one says how many days it had no call, from when
+    it ended and its last call, or for one never used, when it was approved."""
+    if by == BY_IDLE:
+        ended, last = parse_iso(revoked_at), parse_iso(last_call)
+        if ended is None or last is None or (ended - last).days < 1:
+            return IDLE_REASON_ALONE
+        return IDLE_REASON.format(days=(ended - last).days)
+    return REASONS.get(by or "", NO_REASON)
+
+
+def ended_on(grant: Mapping[str, Any]) -> str:
+    """An ended grant's day and reason: the day it ended, as day() gives it, then a colon and the reason, such as
+    "the Chronicle token was changed or taken away". *grant* holds its revoked_at and revoked_by, and its last call
+    as last_call, or else last_used_at and approved_at."""
+    last = grant.get("last_call") or grant.get("last_used_at") or grant.get("approved_at")
+    return f"{day(grant.get('revoked_at'))}: {reason(grant.get('revoked_by'), grant.get('revoked_at'), last)}"
+
+
+def key_ended(grant: Mapping[str, Any]) -> str:
+    """What a connector is told of a key whose grant has ended, in its 401 and in the answer to a refresh."""
+    return f"This key ended on {ended_on(grant)}. {CONNECT_AGAIN}"
 
 
 def token_hash(value: str) -> str:
@@ -361,7 +455,7 @@ def exchange_code(store: Store, client: Mapping[str, Any], code: str, verifier: 
             return pair
     # Every refusal is decided outside the transaction above, which the store rolls back on an exception.
     if row["used_at"] is not None:
-        _revoke_apart(store, row["grant_id"], "reuse")
+        _revoke_apart(store, row["grant_id"], BY_REUSE)
         log.warning("oauth: code presented twice; grant %s revoked", row["grant_id"])
         raise OAuthError("invalid_grant", "the code was already used; its grant is revoked")
     if not live:
@@ -371,14 +465,20 @@ def exchange_code(store: Store, client: Mapping[str, Any], code: str, verifier: 
     raise OAuthError("invalid_grant", "the code verifier does not match the challenge")
 
 
-def refresh_tokens(store: Store, client: Mapping[str, Any], refresh: str) -> dict[str, Any]:
+def refresh_tokens(store: Store, client: Mapping[str, Any], refresh: str, idle_days: int | None
+                   ) -> dict[str, Any]:
     """A refresh token for a new pair; the old refresh token is replaced, and presenting it again revokes the grant.
-    The grant's earlier access tokens close REPLACED_GRACE later (_close_replaced)."""
+    The grant's earlier access tokens close REPLACED_GRACE later (_close_replaced). A grant that went *idle_days*
+    with no call has ended, and is not refreshed: a refresh is not a call. A refresh token whose grant has ended,
+    that way or any other, is answered with when it ended and why (key_ended). *idle_days* is the service's setting, None
+    for the rule switched off, and has no default: what is given here is kept as the rule in force."""
     if not refresh or not _looks_like_token(refresh):
         raise OAuthError("invalid_grant", "the refresh token is not one this server issued")
+    end_idle_grants(store, idle_days)
     now = utcnow()
     with store.connect() as conn, store.transaction(conn):
-        row = conn.execute("SELECT t.*, g.client_id, g.revoked_at FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id"
+        row = conn.execute(f"SELECT t.*, g.client_id, g.revoked_at, g.revoked_by, {_LAST_CALL_G} AS last_call"
+                           " FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id"
                            " WHERE t.hash = ? AND t.kind = 'refresh'", (token_hash(refresh),)).fetchone()
         if row is None or row["client_id"] != client["id"]:
             raise OAuthError("invalid_grant", "unknown refresh token")
@@ -389,10 +489,12 @@ def refresh_tokens(store: Store, client: Mapping[str, Any], refresh: str) -> dic
             log.info("oauth: tokens issued for grant %s (refresh)", row["grant_id"])
             return pair
     if row["replaced_at"] is not None:
-        _revoke_apart(store, row["grant_id"], "reuse")
+        _revoke_apart(store, row["grant_id"], BY_REUSE)
         log.warning("oauth: rotated refresh token presented again; grant %s revoked", row["grant_id"])
         raise OAuthError("invalid_grant", "the refresh token was already used; its grant is revoked")
-    raise OAuthError("invalid_grant", "the refresh token has expired or its grant is revoked")
+    if row["revoked_at"] is not None:                        # its grant has ended: when, and why
+        raise OAuthError("invalid_grant", key_ended(dict(row)))
+    raise OAuthError("invalid_grant", "the refresh token has expired")
 
 
 def revoke_token(store: Store, client: Mapping[str, Any], token: str) -> None:
@@ -404,8 +506,8 @@ def revoke_token(store: Store, client: Mapping[str, Any], token: str) -> None:
         row = conn.execute("SELECT t.grant_id, g.client_id FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id"
                            " WHERE t.hash = ? AND t.kind IN ('access', 'refresh')", (token_hash(token),)).fetchone()
         if row is not None and row["client_id"] == client["id"]:
-            _revoke(conn, row["grant_id"], "client")
-            log.info("oauth: grant %s revoked by its client", row["grant_id"])
+            _revoke(conn, row["grant_id"], BY_CLIENT)
+            log.warning("oauth: grant %s revoked by its client", row["grant_id"])
 
 
 def revoke_grant(store: Store, grant_id: str) -> bool:
@@ -414,37 +516,283 @@ def revoke_grant(store: Store, grant_id: str) -> bool:
         row = conn.execute("SELECT id FROM oauth_grants WHERE id = ?", (grant_id,)).fetchone()
         if row is None:
             return False
-        _revoke(conn, grant_id, "operator")
+        _revoke(conn, grant_id, BY_OPERATOR)
     log.info("oauth: grant %s revoked from the command line", grant_id)
     return True
 
 
-def client_for_token(store: Store, token: str) -> dict[str, Any] | None:
+def _mark(token: str, salt: bytes, rounds: int) -> str:
+    return hashlib.pbkdf2_hmac("sha256", token.encode("utf-8"), salt, rounds).hex()
+
+
+def _marks_kept(store: Store) -> tuple[bytes, int, frozenset[str]] | None:
+    """The marks the last start kept: their salt, their rounds and the marks. None when none was kept yet.
+    A value that is not what this program writes raises ValueError."""
+    raw = store.meta_get(TOKEN_MARKS)
+    if raw is None:
+        return None
+    kept = json.loads(raw)                                   # a JSONDecodeError is a ValueError
+    if not isinstance(kept, dict):
+        raise ValueError("not an object")
+    salt, rounds, marks = kept.get("salt"), kept.get("rounds"), kept.get("marks")
+    if (not isinstance(salt, str) or len(salt) != 32 or type(rounds) is not int or not 1 <= rounds <= MOST_ROUNDS
+            or not isinstance(marks, list) or not marks
+            or not all(isinstance(mark, str) and re.fullmatch(r"[0-9a-f]{64}", mark) for mark in marks)):
+        raise ValueError("not the marks this program keeps")
+    return bytes.fromhex(salt), rounds, frozenset(marks)
+
+
+def end_grants_of_a_token_gone(store: Store, tokens: Iterable[str]) -> int:
+    """As the service starts, before it answers anyone: when a static token it started with before is gone, changed
+    or taken away, every grant still open is revoked, and how many is returned.
+
+    A grant is approved with a static token as its password, and does not record which one. So someone who held a
+    token that got out could have connected a client of their own, and a new token alone would not shut that client
+    out. This does: each connector then asks to connect again, and the person pastes a token that still opens the
+    service, once in each. A token added ends nothing, since every token from before is still there. The first start
+    of a store that keeps no marks yet ends nothing either: it only remembers.
+
+    What is kept is a mark of each token, a slow salted hash, in the store's meta table; never a token. Kept marks
+    that cannot be read end the open grants too, since nothing says the tokens are the ones from before, and new
+    marks are kept. Those grants say so (BY_RECORD), and not that a token changed, which nobody knows. The grants
+    are revoked before the new marks are written, so a start that is cut short between the two finds the old marks
+    again at the next start."""
+    tokens = tuple(dict.fromkeys(tokens))
+    if not tokens:
+        return 0                                             # not the service: it never starts without a token
+    try:
+        kept = _marks_kept(store)
+        unreadable = False
+    except ValueError:
+        kept, unreadable = None, True
+    salt, rounds, before = kept if kept is not None else (secrets.token_bytes(16), MARK_ROUNDS, frozenset())
+    now = frozenset(_mark(token, salt, rounds) for token in tokens)
+    gone = unreadable or not before <= now
+    ended = 0
+    if gone:
+        with store.connect() as conn, store.transaction(conn):
+            ended = conn.execute("UPDATE oauth_grants SET revoked_at = ?, revoked_by = ? WHERE revoked_at IS NULL",
+                                 (iso(), BY_RECORD if unreadable else BY_TOKEN)).rowcount
+        what = ("the record of the tokens this service started with before could not be read, so every open key is "
+                "ended to be safe" if unreadable else "a token this service started with before is gone or changed")
+        if ended:
+            log.warning("oauth: %s; %d open grant(s) revoked. Each connector asks to connect again, with a token "
+                        "that still opens the service.", what, ended)
+        else:
+            log.info("oauth: %s; no grant was open, so none was revoked.", what)
+    if now != before or rounds != MARK_ROUNDS:
+        if rounds != MARK_ROUNDS:                            # kept with another count: kept again with today's
+            salt = secrets.token_bytes(16)
+            now = frozenset(_mark(token, salt, MARK_ROUNDS) for token in tokens)
+        store.meta_set(TOKEN_MARKS, json.dumps({"salt": salt.hex(), "rounds": MARK_ROUNDS, "marks": sorted(now)}))
+    return ended
+
+
+def _rule_kept(conn, now) -> tuple[int | None, str] | None:
+    """The idle rule the store keeps: its days, None for off, and the time its days count from. None where none
+    is kept, and where what is kept is not what this program writes or names a time still to come: the rule is
+    then new to the store."""
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (IDLE_RULE,)).fetchone()
+    if row is None:
+        return None
+    try:
+        kept = json.loads(row["value"])
+    except ValueError:
+        return None
+    if not isinstance(kept, dict):
+        return None
+    days, since = kept.get("days"), kept.get("since")
+    if not (days is None or (type(days) is int and days >= 1)) or not isinstance(since, str):
+        return None
+    when = parse_iso(since)
+    if when is None or when > now or since != iso(when):
+        return None
+    return days, since
+
+
+def idle_rule(store: Store) -> tuple[int | None, str] | None:
+    """What the service last kept of its idle rule, read and nothing more: the days, None for off, and the time
+    they count from. None where the service has kept none yet. For `oauth list`, which says when an open grant
+    ends and decides nothing."""
+    with store.connect() as conn:
+        return _rule_kept(conn, utcnow())
+
+
+def _settle_rule(conn, days: int | None, now) -> str | None:
+    """Keep the idle rule in force, *days* or None for off, and return the time its days count from, None with the
+    rule off. Where the rule is new to the store, was off, or has fewer days than the one kept, that time is now, and
+    the log says so. Called inside the caller's transaction, by everything that ends an idle grant."""
+    kept = _rule_kept(conn, now)
+    if kept is not None and kept[0] == days:
+        return kept[1] if days else None
+    was = kept[0] if kept is not None else None
+    again = days is None or was is None or days < was
+    since = iso(now) if again else kept[1]
+    conn.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                 (IDLE_RULE, json.dumps({"days": days, "since": since})))
+    if days is None:
+        if was is not None:
+            log.info("oauth: keys no longer end for going unused. It was %d days with no call.", was)
+        return None
+    before = f", where it was {was}" if was is not None else ""
+    if not again:
+        log.info("oauth: keys now end after %d days with no call%s. No key's days start again.", days, before)
+        return since
+    open_now = conn.execute("SELECT count(*) FROM oauth_grants WHERE revoked_at IS NULL").fetchone()[0]
+    if open_now:
+        log.info("oauth: keys now end after %d days with no call%s. For the %d open now, the %d days count from now.",
+                 days, before, open_now, days)
+    else:
+        log.info("oauth: keys now end after %d days with no call%s. No key is open now.", days, before)
+    return since
+
+
+def end_idle_grants(store: Store, days: int | None) -> int:
+    """Revoke, as idle, every open grant with no call for *days* days, and return how many: no key of it was
+    presented in that time, or, for one never used, it was approved that long ago. None for *days* is the rule
+    switched off, and ends nothing.
+
+    The days never count from before the rule: where it is new to this store, was off, or got stricter, they count
+    from that moment for every key open then (_settle_rule), so the start that brings the rule ends nothing.
+
+    A connector nobody uses any more would otherwise stay open for good. One in use never notices, since each call
+    is written on its key (client_for_token). The service looks as it starts, every IDLE_LOOK_SECONDS while it runs,
+    and before it takes a key or refreshes one, so a key past its days opens nothing even between two looks. The
+    connector then asks to connect again, with the token."""
+    days = days or None
+    now = utcnow()
+    with store.connect() as conn, store.transaction(conn):
+        since = _settle_rule(conn, days, now)
+        if days is None:
+            return 0
+        cutoff = iso(now - timedelta(days=days))
+        ended = 0
+        if since < cutoff:
+            ended = conn.execute(f"UPDATE oauth_grants SET revoked_at = ?, revoked_by = ? WHERE revoked_at IS NULL"
+                                 f" AND {_LAST_CALL} < ?", (iso(now), BY_IDLE, cutoff)).rowcount
+        soon = _ending_soon(conn, days, since, now)
+    if ended:
+        log.warning("oauth: %d grant(s) had no call for %d days and ended as idle. Each connector asks to connect "
+                    "again, with the token.", ended, days)
+    for grant_id, name, ends in soon:
+        with _SAID_LOCK:
+            new = (str(store.db_path), grant_id, ends) not in _SAID_EARLY
+            _SAID_EARLY.add((str(store.db_path), grant_id, ends))
+        if new:
+            log.warning("oauth: the key of grant %s (%s) ends on %s for going unused, unless it is used before then.",
+                        grant_id, visible(name) if name else "unnamed", day(ends))
+    return ended
+
+
+def _ending_soon(conn, days: int, since: str, now) -> list[tuple[str, str | None, str]]:
+    """The open grants that end as idle within EARLY_DAYS days unless they are used: each one's id, its client's
+    name and the time it ends. None where the rule's days are no more than that: every key would be one."""
+    if days <= EARLY_DAYS:
+        return []
+    rows = conn.execute(
+        f"SELECT g.id, c.name, max({_LAST_CALL_G}, ?) AS start FROM oauth_grants g JOIN oauth_clients c"
+        f" ON c.id = g.client_id WHERE g.revoked_at IS NULL AND max({_LAST_CALL_G}, ?) < ?",
+        (since, since, iso(now - timedelta(days=days - EARLY_DAYS)))).fetchall()
+    return [(row["id"], row["name"], iso(parse_iso(row["start"]) + timedelta(days=days))) for row in rows]
+
+
+def client_for_token(store: Store, token: str, idle_days: int | None) -> dict[str, Any] | None:
     """The client behind a live access token, or None. Each use is counted on the token, which is what
-    `oauth list` shows as the use log."""
+    `oauth list` shows as the use log. A grant that went *idle_days* with no call ends here, as idle, before its
+    key opens anything (end_idle_grants). *idle_days* is the service's setting, None for the rule switched off,
+    and has no default: what is given here is kept as the rule in force."""
     if not _looks_like_token(token):
         return None
+    idle_days = idle_days or None
     now = utcnow()
     with store.connect() as conn, store.transaction(conn):
         row = conn.execute(
-            "SELECT t.hash, t.expires_at, g.revoked_at, c.* FROM oauth_tokens t"
+            "SELECT t.hash, t.expires_at, t.grant_id, g.revoked_at, c.* FROM oauth_tokens t"
             " JOIN oauth_grants g ON g.id = t.grant_id JOIN oauth_clients c ON c.id = g.client_id"
             " WHERE t.hash = ? AND t.kind = 'access'", (token_hash(token),)).fetchone()
         if row is None or row["revoked_at"] is not None or (parse_iso(row["expires_at"]) or now) <= now:
             return None
+        since = _settle_rule(conn, idle_days, now)
+        cutoff = iso(now - timedelta(days=idle_days)) if idle_days else None
+        if cutoff and since < cutoff and conn.execute(
+                f"UPDATE oauth_grants SET revoked_at = ?, revoked_by = ? WHERE id = ? AND {_LAST_CALL} < ?",
+                (iso(now), BY_IDLE, row["grant_id"], cutoff)).rowcount:
+            log.warning("oauth: grant %s had no call for %d days and ended as idle", row["grant_id"], idle_days)
+            return None                                      # the mark stays: nothing is raised here
         conn.execute("UPDATE oauth_tokens SET last_used_at = ?, uses = uses + 1 WHERE hash = ?", (iso(now), row["hash"]))
-    client = {k: row[k] for k in row.keys() if k not in ("hash", "expires_at", "revoked_at")}
+    client = {k: row[k] for k in row.keys() if k not in ("hash", "expires_at", "grant_id", "revoked_at")}
     client["redirect_uris"] = json.loads(client["redirect_uris"])
     return client
 
 
-def client_for_request(store: Store, request: Request) -> dict[str, Any] | None:
+def ended_key(store: Store, token: str) -> str | None:
+    """What to tell the connector that presented *token*, where it is an access key this store issued and its grant
+    has ended: when, and why (key_ended). None for a value the store never issued, for a key still open, and for
+    one a refresh replaced while its grant stays open: those get the bare 401 they always got. The first time a
+    key of an ended grant is presented, the log says so, once for each grant while the service runs."""
+    if not _looks_like_token(token):
+        return None
+    with store.connect() as conn:
+        row = conn.execute(
+            f"SELECT g.id, g.revoked_at, g.revoked_by, {_LAST_CALL_G} AS last_call FROM oauth_tokens t"
+            " JOIN oauth_grants g ON g.id = t.grant_id WHERE t.hash = ? AND t.kind = 'access'"
+            " AND g.revoked_at IS NOT NULL", (token_hash(token),)).fetchone()
+    if row is None:
+        return None
+    with _SAID_LOCK:
+        new = (str(store.db_path), row["id"]) not in _SAID_PRESENTED
+        _SAID_PRESENTED.add((str(store.db_path), row["id"]))
+    if new:
+        log.warning("oauth: a key of grant %s was presented after the grant ended on %s. Its connector is told so, "
+                    "and to connect again, with the token.", row["id"], ended_on(dict(row)))
+    return key_ended(dict(row))
+
+
+def last_key_ended(store: Store, client_id: str) -> str | None:
+    """When and why a connector's last key ended (ended_on), where the newest grant that gave it a key has ended:
+    what the page after a good token tells the person, in the words its 401 used. A grant whose code was never
+    exchanged gave no key, and is passed over: an Allow sent twice leaves one, and so does a code left to run out
+    on that page. None where the newest grant that gave a key is open, and for a connector never given one."""
+    with store.connect() as conn:
+        row = conn.execute(
+            f"SELECT g.id, g.revoked_at, g.revoked_by, {_LAST_CALL_G} AS last_call FROM oauth_grants g"
+            " WHERE g.client_id = ? AND EXISTS (SELECT 1 FROM oauth_tokens k WHERE k.grant_id = g.id"
+            " AND k.kind = 'access') ORDER BY g.approved_at DESC, g.rowid DESC LIMIT 1", (client_id,)).fetchone()
+    if row is None or row["revoked_at"] is None:
+        return None
+    return ended_on(dict(row))
+
+
+def ends_at(grant: Mapping[str, Any], rule: tuple[int | None, str] | None) -> str | None:
+    """When an open grant ends as idle unless it is used, by the rule the service kept (idle_rule): its days after
+    its last call or after the time the rule's days count from, whichever is later. None for an ended grant, and
+    where no rule is kept or it is off."""
+    if grant.get("revoked_at") or rule is None or rule[0] is None:
+        return None
+    last = parse_iso(grant.get("last_used_at") or grant.get("approved_at"))
+    since = parse_iso(rule[1])
+    if last is None or since is None:
+        return None
+    return iso(max(last, since) + timedelta(days=rule[0]))
+
+
+def state(grant: Mapping[str, Any], rule: tuple[int | None, str] | None) -> str:
+    """A grant's state in a line of `oauth list`: ended, with when and why, or active, with when it ends unless it
+    is used, where the service's rule ends idle grants."""
+    if grant.get("revoked_at"):
+        last = grant.get("last_used_at") or grant.get("approved_at")
+        return f"ended {grant['revoked_at']}: {reason(grant.get('revoked_by'), grant['revoked_at'], last)}"
+    ends = ends_at(grant, rule)
+    return f"active, ends {ends} unless it is used" if ends else "active"
+
+
+def client_for_request(store: Store, request: Request, idle_days: int | None) -> dict[str, Any] | None:
     """The OAuth client behind a request's Bearer header, when the header holds a live issued token."""
     header = request.headers.get("authorization", "")
     scheme, _, value = header.partition(" ")
     if scheme.lower() != "bearer":
         return None
-    return client_for_token(store, value.strip())
+    return client_for_token(store, value.strip(), idle_days)
 
 
 def grants(store: Store) -> list[dict[str, Any]]:
@@ -495,6 +843,9 @@ def _page(title: str, body: str, status: int = 200, form_action: str = "'none'")
 
 def _consent_page(client: Mapping[str, Any], params: Mapping[str, str], warning: str | None = None,
                   status: int = 200) -> HTMLResponse:
+    """The approval page. It says nothing of a key of this connector's that has ended: the page is shown before any
+    token is given, to whoever names the connector's id and an address it registered, and neither is a secret. The
+    page after a good token does (_ended_page)."""
     esc = html.escape
     host = urlsplit(params["redirect_uri"]).netloc
     hidden = "".join(f'<input type="hidden" name="{esc(k)}" value="{esc(v)}">' for k, v in params.items() if v)
@@ -512,9 +863,30 @@ def _consent_page(client: Mapping[str, Any], params: Mapping[str, str], warning:
                  form_action="'self' " + redirect_origin(params["redirect_uri"]))
 
 
-def _redirect_with(redirect_uri: str, fields: Mapping[str, str]) -> Response:
+def _ended_page(client: Mapping[str, Any], params: Mapping[str, str], ended: str, onward: str) -> HTMLResponse:
+    """The page after a good token, for a connector whose last key ended: when and why, in the words of its 401, the
+    listing and the log (ended_on), and Continue, on to its callback with the code. Only one who has given the token
+    sees it. It holds no form, and the code in its link stands for ten minutes, like any code. It is kept from
+    caches as the redirect it stands in for is (NO_STORE)."""
+    esc = html.escape
+    host = urlsplit(params["redirect_uri"]).netloc
+    body = (f'<p class="who">{esc(client.get("name") or "An unnamed client")}</p>'
+            f"<p>This connector's last key ended on {esc(ended)}.</p>"
+            f"<p>The token you gave connects it again. Continue to go back to <strong>{esc(host)}</strong>.</p>"
+            f'<div class="row"><a class="go" href="{esc(onward)}">Continue</a></div>')
+    response = _page("Chronicle: access allowed", body)
+    response.headers.update(NO_STORE)
+    return response
+
+
+def _onward(redirect_uri: str, fields: Mapping[str, str]) -> str:
+    """The registered callback with *fields* added to its query."""
     joiner = "&" if "?" in redirect_uri else "?"
-    return RedirectResponse(redirect_uri + joiner + urlencode(fields), status_code=302, headers=NO_STORE)
+    return redirect_uri + joiner + urlencode(fields)
+
+
+def _redirect_with(redirect_uri: str, fields: Mapping[str, str]) -> Response:
+    return RedirectResponse(_onward(redirect_uri, fields), status_code=302, headers=NO_STORE)
 
 
 def _authorize_params(config: Config, store: Store, raw: Mapping[str, str]) -> tuple[dict[str, Any], dict[str, str]]:
@@ -628,12 +1000,17 @@ def routes(config: Config, store: Store, token_ok) -> list[Route]:
             passwords.note(address)
             log.info("oauth: client %s: wrong password on the approval page", client["id"])
             return _consent_page(client, params, "That is not the token.", 403)
+        ended = await run_in_threadpool(last_key_ended, store, client["id"])      # this approval gives no key yet
         code = await run_in_threadpool(issue_code, store, client, params["redirect_uri"], params["code_challenge"],
                                        params["scope"] or SCOPE, resource_id(config))
         fields = {"code": code}
         if params["state"]:
             fields["state"] = params["state"]
-        return _redirect_with(params["redirect_uri"], fields)
+        if ended is None:
+            return _redirect_with(params["redirect_uri"], fields)
+        log.info("oauth: client %s approved again; the page after the token says its last key ended on %s",
+                 client["id"], ended)
+        return _ended_page(client, params, ended, _onward(params["redirect_uri"], fields))
 
     async def token(request: Request) -> Response:
         form = await _form(request)
@@ -644,7 +1021,8 @@ def routes(config: Config, store: Store, token_ok) -> list[Route]:
                 out = await run_in_threadpool(exchange_code, store, client, form.get("code", ""),
                                               form.get("code_verifier", ""), form.get("redirect_uri"))
             elif grant_type == "refresh_token":
-                out = await run_in_threadpool(refresh_tokens, store, client, form.get("refresh_token", ""))
+                out = await run_in_threadpool(refresh_tokens, store, client, form.get("refresh_token", ""),
+                                              config.oauth_idle_days)
             else:
                 raise OAuthError("unsupported_grant_type", "grant_type must be authorization_code or refresh_token")
         except OAuthError as exc:

@@ -25,8 +25,8 @@ container as CHRONICLE_TOKENS. Nothing here makes one, prints one or writes one 
 
 The hosting services this knows, each by the variables it sets by itself:
 
-    Render    RENDER is "true"; the hostname is RENDER_EXTERNAL_HOSTNAME
     Fly.io    FLY_APP_NAME names the app; the hostname is that name at fly.dev
+    Render    RENDER is "true"; the hostname is RENDER_EXTERNAL_HOSTNAME
 
 Anywhere else, such as a Docker host of a person's own, CHRONICLE_HOST is theirs to set.
 """

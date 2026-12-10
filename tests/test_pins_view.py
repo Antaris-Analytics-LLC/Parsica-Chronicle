@@ -119,7 +119,7 @@ class RefusalAuditTests(ViewCase):
         for text in (history, log):
             self.assertNotIn("a new record", text)
             self.assertNotIn("the deploy record", text)
-        with open(DOCS / "pins.md", encoding="utf-8") as doc:      # and the document says the same words
+        with open(DOCS / "pins-details.md", encoding="utf-8") as doc:      # and the document says the same words
             self.assertIn(f'"{render.WRONG_ID}"', " ".join(doc.read().split()))
 
     def test_a_try_by_another_tool_with_no_entry_kept_reads_as_before(self):
@@ -186,10 +186,10 @@ class RefusedTests(ViewCase):
         return list(reversed(rows))[before:], total
 
     def test_a_refused_move_on_the_link_set_after_the_fact_is_kept(self):
-        """docs/pins.md: the pin log holds every try the server refused. A session that writes its own earlier text
-        again with supersedes sets the link after the fact, and a pinned record's pin moves with it. A move made was
-        kept; a move refused was kept nowhere, though the reply said why. Each is kept now, under the record the pin
-        would have moved to, with the words and why."""
+        """docs/pins-details.md: the pin log holds every try the server refused. A session that writes its own
+        earlier text again with supersedes sets the link after the fact, and a pinned record's pin moves with it. A
+        move made was kept; a move refused was kept nowhere, though the reply said why. Each is kept now, under the
+        record the pin would have moved to, with the words and why."""
         self.say("Pin it.")
         self.pin(self.deploy, "Pin it")
         new = "Website deploys run at 05:00 UTC since the move to the new host."

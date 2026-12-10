@@ -7,9 +7,10 @@ its category. A quarter of the sample, at least, comes from entries about
 security or machine learning, since benign work in both can trip the safety
 classifiers. The store is only read; no call is recorded in it.
 
-The check sends one harmless note to each model and prints whether it answered,
+The check sends one harmless note to a model and prints whether it answered,
 so a key, a model id or structured output that does not work shows up before
-any job runs.
+any job runs. Every model asked is a paid call, so the command asks the main
+model alone unless it is told to ask the fallbacks too (--check --fallbacks).
 """
 
 from __future__ import annotations

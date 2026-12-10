@@ -397,8 +397,9 @@ class NoHooksTests(unittest.TestCase):
                 self.assertFalse(store.get_record(entry)["pinned"])
 
     def test_the_pins_document_says_which_sessions_pin_and_which_can_only_suggest(self):
-        page = " ".join((pathlib.Path(__file__).resolve().parent.parent / "docs" / "pins.md")
-                        .read_text(encoding="utf-8").split())
+        docs = pathlib.Path(__file__).resolve().parent.parent / "docs"     # the page, and its details beside it
+        page = " ".join("\n".join((docs / name).read_text(encoding="utf-8")
+                                  for name in ("pins.md", "pins-details.md")).split())
         for words in ("A Codex session connected with Chronicle's hooks pins and unpins as a Claude Code session "
                       "does: on the same words, with the same refusals.",
                       "A session with none of Chronicle's hooks, such as a Codex session on the plugin alone, keeps "

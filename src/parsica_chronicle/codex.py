@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import local, private
+from .extras import program
 
 SERVER = "chronicle"
 EVENTS = {"SessionStart": "start", "UserPromptSubmit": "turn", "Stop": "turn", "Interrupt": "turn",
@@ -97,8 +98,9 @@ def hook_command(route: str, store: Path, windows: bool | None = None) -> str:
 
 
 def is_chronicle(server: Any) -> bool:
-    """Whether a tool server in Codex's settings is a Chronicle bridge: this one, an older one, or docs/connect.md's
-    hand-written one."""
+    """Whether a tool server in Codex's settings is a Chronicle bridge: one connect wrote, with this program folder's
+    Python or an older one's (python -m parsica_chronicle mcp), or one that runs the chronicle command itself
+    (chronicle mcp), as a person may have written by hand."""
     if not isinstance(server, dict):
         return False
     command = str(server.get("command", ""))
@@ -168,7 +170,7 @@ def _no_link(folder: Path, action: str) -> None:
             hint = "Change that file by hand"
             there = links_into_one_folder(paths) if folder == codex_folder(None) else None
             if there is not None:
-                hint += (f", or run chronicle codex {action} again with CODEX_HOME set to {there}, the folder both "
+                hint += (f", or run {program()} codex {action} again with CODEX_HOME set to {there}, the folder both "
                          "config.toml and hooks.json link into")
             raise CodexError(f"{problem}. {hint}")
 

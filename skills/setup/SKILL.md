@@ -5,24 +5,30 @@ description: Set up Parsica Chronicle on this computer, or connect this computer
 
 # Set up Parsica Chronicle
 
-Chronicle keeps one journal and one store on this computer, shared by every Claude Code and Codex session on it.
-Setup installs the Chronicle program into a private folder, starts its service, and connects Claude Code and Codex
-to it. Each new session then gets the journal as it starts, and a copy of each conversation is kept.
+Chronicle keeps one journal and one store, shared by every Claude Code and Codex session. It runs in one of two
+places, and the person chooses which, in step 0: on this computer, or in the cloud, in an account of their own.
 
-Everything stays on this computer. The service answers only on this computer's own address, 127.0.0.1.
+On this computer, setup installs the Chronicle program into a private folder, starts its service, and connects
+Claude Code and Codex to it. Each new session then gets the journal as it starts, and a copy of each conversation
+is kept. Everything stays on this computer while the background work is off. The service answers only on this
+computer's own address, 127.0.0.1.
+
+In the cloud, the journal lives in the person's own account at Fly.io or at Render, where Claude on the web, their
+phone and ChatGPT reach it too, and setup connects this computer's Claude Code and Codex to it.
 
 ## Who you are helping
 
 Treat the person as someone who has never opened a terminal, and who may have used a coding agent for less than a
 day. Nobody should give up on setup because it looked complicated, or because they got stuck on a step.
 
-- **Do each step yourself,** unless they ask to run the commands themselves. The one line that is theirs alone is
-  the cloud setup line, under Chronicle in the cloud below.
+- **Do each step yourself,** unless they ask to run the commands themselves. Two kinds of line are theirs alone:
+  the cloud setup line, under Chronicle in the cloud below, and any line that needs sudo, as the one that installs
+  Python on Linux does.
 - **Say what you are about to do, and then what it did,** in a sentence or two. Explain a word the first time you
   use it: terminal, token, hook, plugin, sandbox, Python, store.
 - **Tell them when a permission prompt is coming:** what it is for, and that yes is the answer to expect.
 - **Ask one thing at a time.** Say what each choice means and which is the usual one, and take that one when
-  they are not sure.
+  they are not sure. Where Chronicle runs, in step 0, has no usual one: that choice is theirs.
 - **When they have to do something outside this session,** such as starting a new session or opening a terminal,
   give it click by click for their system, and wait for them.
 - **Answer every question, and end every reply with what comes next.**
@@ -41,11 +47,20 @@ approve, and tell them why first.
 
 ## 0. On this computer, or in the cloud
 
-Ask first, unless they already said: **should Chronicle run on this computer, or connect to their own Chronicle in
-the cloud?** On this computer is the default, and what most people want. In the cloud means a Chronicle of their own
-at Render or at Fly.io, which Claude on the web and the phone and ChatGPT reach as well; Chronicle's docs/cloud.md,
-under "In your own cloud account", says how to make one. For the cloud, go to "Chronicle in the cloud" below instead
-of steps 1 to 3.
+Ask first, unless they already said: **should Chronicle run on this computer, or in the cloud, in an account of
+their own?** Offer the two side by side, and say what each gives:
+
+- **On this computer:** free, and nothing leaves it while the background work is off. Chronicle's
+  docs/background.md says what that work is.
+- **In the cloud, in an account of their own:** the more useful one. Claude on the web, their phone and ChatGPT
+  reach their journal too. It is a Chronicle of their own at Fly.io or at Render, and that hosting service bills
+  them for it each month; Chronicle's docs/cloud.md, under "In your own cloud account", says what each cost when it
+  was written and how one is made.
+
+Neither is the default, so do not choose for them. When they are not sure, say again in a sentence which is which:
+the cloud is the more useful one and costs them a little each month, and this computer is free. Then take their
+answer. Never choose the cloud for them: it is their money. For the cloud, go to "Chronicle in the cloud" below
+instead of steps 1 to 3.
 
 ## 1. Ask the person first
 
@@ -102,11 +117,16 @@ python3 "${CLAUDE_SKILL_DIR}/chronicle_setup.py" install --token-store file --ba
   such as python.org's under `/Library/Frameworks/Python.framework/Versions` or Homebrew's in `/opt/homebrew/bin`.
   If the window appears, tell the person it is Apple's and can be closed.
 - If no Python starts this file at all, setup cannot say what is missing, so say it yourself: Chronicle needs
-  Python 3.12 or newer, from python.org's installer, or with `winget install Python.Python.3.13` on Windows, or
-  `brew install python@3.13` on a Mac that has Homebrew. Walk them through the installer one click at a time, or
-  run one of those two lines for them when they ask you to. Then run the line again with the new Python by its
-  full path. When you cannot find it, ask them to quit Claude Code or Codex completely, open it again, and ask
-  again.
+  Python 3.12 or newer, and this computer has none. Say what it is and the line you will run, then run it, and
+  walk them through any step that is theirs, such as a password. The line is `winget install Python.Python.3.13`
+  on Windows, or `brew install python@3.13` on a Mac that has Homebrew. Where neither fits on Windows or a Mac, use
+  python.org's installer, one click at a time beside them: on Windows they tick the option that adds Python to the
+  PATH, and a Mac asks for its password. On Linux it needs sudo, so give them what setup would say, to run
+  themselves: install Python 3.12 or newer with this computer's package manager, or from python.org, and on Ubuntu
+  and Debian its venv package with it, such as python3.13-venv. Run the install with a timeout of 10 minutes. In
+  Codex it needs the network and writes outside the project you are in, so it takes the same permissions as the
+  install line above. Then run the line again with the new Python by its full path. When you cannot find it, ask
+  them to quit Claude Code or Codex completely, open it again, and ask again.
 - It prints each step, and ends with what to do next. Tell the person what it did, in plain words. It ends with
   status 0 when everything worked.
 - When it says Claude Code was not connected because the `claude` command is not on this computer's PATH, as can
@@ -120,8 +140,11 @@ python3 "${CLAUDE_SKILL_DIR}/chronicle_setup.py" install --token-store file --ba
   with the journal and cannot write to it.
 
 If it stops, tell the person in plain words what it says and what it says to do. When it says no Python 3.12 or
-newer was found, tell them exactly what it says to install, and offer to run setup again once they have. Do not
-install Python or anything else yourself unless they ask you to, and never run setup with sudo.
+newer was found, install one the way the point above says: say what it is and the line you will run, run it, walk
+them through any step that is theirs, and run setup again with the new Python by its full path. On Linux, give
+them what setup says, to run themselves. What you install yourself is Python and, for a new Chronicle at Fly.io,
+Fly.io's own tool: "Chronicle in the cloud" below says when and how. Do not install anything else unless they ask
+you to, never run setup with sudo, and never install anything with it.
 
 ## 3. After setup
 
@@ -142,24 +165,54 @@ Tell the person:
 
 1. Ask where this computer should keep the token: in a file only they can read (the default), or in this
    computer's keychain. Ask about the other client on this computer as in step 1.
-2. Run the install line for the cloud, with their answers (`--token-store keychain` when they chose the keychain,
-   and the flags from step 1):
+2. Take where their Chronicle runs from what they said, Fly.io or Render, as the message they pasted may name it
+   ("at Fly.io", "at Render"), and do not ask again what they already said. If they did not say, ask which, and
+   say what each means: at Fly.io, their own line makes it for them from their terminal, with Fly.io's own tool;
+   at Render, they make it in their browser first, with the Deploy to Render button, and their line connects this
+   computer to it. If they do not know yet, go on without an answer: their own line asks them.
+3. When they said their Chronicle at Fly.io already runs, made from another computer, skip this step: nothing is
+   made then, so fly is not needed. For a new Chronicle at Fly.io, see first that Fly.io's own tool, fly, is on
+   this computer, so that their line does not stop halfway:
+
+   ```bash
+   python3 "${CLAUDE_SKILL_DIR}/chronicle_setup.py" fly
+   ```
+
+   When it says fly is not on this computer, it prints the line Fly.io's own documentation installs it with on
+   this system. Tell the person what it is before you run it: Fly.io's own tool, fetched from Fly.io, or through
+   Homebrew on a Mac that has Homebrew; their line needs it to make their Chronicle; and their tool may ask them
+   to allow it. Then run that line exactly as printed, with a timeout of 10 minutes, and the line above again: it
+   says where fly is once it is there. In Codex the install needs the network and writes outside the project you
+   are in, so it takes the same permissions as the install line under "Run setup" above. If it does not install,
+   say so, give them the line, and go on: their own line says how to install it too. Run no other fly command,
+   and never sign in to Fly.io for them: their own line does that, in their browser.
+4. Run the install line for the cloud, with their answers (`--token-store keychain` when they chose the keychain,
+   and the flags from step 1), and with `--host fly` or `--host render` added when you know where it runs:
 
    ```bash
    python3 "${CLAUDE_SKILL_DIR}/chronicle_setup.py" install --cloud --token-store file
    ```
 
-   The same timeout, the same `python`, `py -3` fallbacks and, in Codex, the same permissions as in step 2 apply.
-   It puts the program in place and connects Claude Code and Codex to it. Nothing runs as a service on this
-   computer.
-3. It ends with one line for the person to run in their own terminal. Give them that line exactly, and say why:
-   it asks where their Chronicle runs. At Render it asks for its web address and then for the token at a hidden
-   prompt, so the token never passes through this conversation. At Fly.io it makes the Chronicle for them with
-   Fly.io's own tool, fly, which signs in in their browser, and makes the token on their computer without showing
-   it; fly has to be installed first, and the line says how when it is not. Never run that line yourself: it
-   refuses to run where nothing can hide what is typed, as in a session like this one. On Windows the line is for
-   PowerShell, as in step 3.
-4. When they say it worked, tell them that new sessions open with the journal and have Chronicle's tools. Run the
+   The same timeout, the same `python`, `py -3` fallbacks and, in Codex, the same permissions as under "Run setup"
+   above apply. It puts the program in place and connects Claude Code and Codex to it. Nothing runs as a service
+   on this computer. With `--host`, the line it hands over carries it, and never asks them where their Chronicle
+   runs.
+
+   Leave `--host fly` off when they said their Chronicle at Fly.io already runs, made from another computer:
+   their line then asks first whether their Chronicle is already running, they answer `y`, and it connects this
+   computer to it by its address and its token, and makes nothing. You need not ask them which it is. Their line
+   with `--host fly` asks them itself, before it makes anything.
+5. It ends with one line for the person to run in their own terminal. Give them that line exactly, and say why.
+   At Fly.io it says first that it is about to make a new Chronicle, a paid machine on their own Fly.io account,
+   and how to connect to one that already runs instead, and asks "Make a new one? [y/N]". Enter there is no, and
+   makes nothing. After a `y` it makes the Chronicle for them with Fly.io's own tool, fly, which signs in in
+   their browser, and makes the token on their computer without showing it. At Render it asks for its web address
+   at once, where Enter alone says it is not made yet and shows how to make it, then for the token at a hidden
+   prompt, so the token never passes through this conversation. Without `--host` on it, it asks whether their
+   Chronicle is already running and, when it is not, where it should run: Enter there takes Fly.io. Never run
+   that line yourself: it refuses to run where nothing can hide what is typed, as in a session like this one. On
+   Windows the line is for PowerShell, as "After setup" above says.
+6. When they say it worked, tell them that new sessions open with the journal and have Chronicle's tools. Run the
    status line below if they want it checked.
 
 ## 4. Other things the person may ask for
@@ -182,8 +235,8 @@ Tell the person:
 - **Remove it:** `python3 "${CLAUDE_SKILL_DIR}/chronicle_setup.py" remove`. It takes Claude Code's and Codex's
   connections, the hooks it wrote, and the login entry away, and stops the service. Until Chronicle is set up again,
   its hooks and tools do nothing on this computer and never start the service. It never deletes the store, and it
-  keeps the answers for when Chronicle is set up again. The plugin itself is then removed in Claude Code with
-  `/plugin`, or in Codex with `/plugins`.
+  keeps the answers for when Chronicle is set up again. The plugin itself is then removed with
+  `claude plugin uninstall parsica-chronicle@parsica-chronicle`, in a terminal, or in Codex with `/plugins`.
 - **Set it up again after a remove**, or when a session-start note says Chronicle was removed: run the update line
   above. It keeps the store, the token and every choice, switches the hooks and tools back on, and connects Claude
   Code and Codex as they were.
@@ -203,6 +256,16 @@ into one message they can copy, and leave out the token, the store and everythin
 - For a Chronicle in the cloud, the person types the token into their own terminal, at the prompt of the line
   install hands over. Never run `chronicle cloud setup` yourself, never read the token file, and never ask them to
   paste the token, or anything that prompt printed, into this conversation.
+- Besides Chronicle, you install two programs without being asked to: Python 3.12 or newer, where this computer
+  has none, and Fly.io's own tool, for a new Chronicle at Fly.io. Say what each is and the line you will run
+  before you run it. On Linux the line that installs Python, or a part of it that setup names, needs sudo, so it
+  is theirs to run, not yours. Never sign in to Fly.io, and never make, deploy or change anything in their Fly.io
+  account: their own line does that, with them at the keyboard.
+- Nothing you run accepts terms or an agreement for the person, by a flag such as winget's
+  `--accept-source-agreements` or by answering for them: they do that themselves. If a line you run asks them to
+  agree to something, as winget can the first time it runs, do not answer it or run it again yourself, whether it
+  waits on the question until the timeout or stops because nobody agreed. Give them that line to run in their own
+  terminal, where they read what it asks and answer it themselves.
 - Never turn on Chronicle's background work during setup: it calls a paid model with the person's own API key. If
   they ask about it, point them to "The background work" in Chronicle's docs/background.md.
 - Connect Claude Code and Codex through this file only. Do not edit their settings files by hand.

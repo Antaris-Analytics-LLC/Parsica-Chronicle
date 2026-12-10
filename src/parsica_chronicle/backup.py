@@ -24,7 +24,21 @@ Three more things, wherever the service runs:
                                     checked first, before the store is opened. It is kept: rolling never removes it.
     chronicle restore               Names a copy to put back. The service puts it back the next time it starts: the
                                     present store is set aside first, in the set-aside folder, and nothing is
-                                    deleted. A store is never swapped under a running service.
+                                    deleted. A store is never swapped under a running service. A restore puts back
+                                    the journal and the memories, and not the keys that ChatGPT and Claude hold:
+                                    those carry over from the store being replaced (_carry_keys). Where they
+                                    cannot, every key ends, and the command says so first, with the reason.
+    going back a version            An older version that finds a store of a newer layout, and the copy the update
+                                    made first, puts that copy back by itself as it starts (go_back). The newer
+                                    store is set aside whole and nothing is deleted. When the newer version starts
+                                    again it says, at every start, where that store is and how to get it back.
+                                    Which copy an update made is written down as it is made (updates.log), and it
+                                    is that copy an older version goes back to, and no other.
+    a start that was cut off        While a copy takes the store's place, a note of the move stands in the store
+                                    folder (restore-moving.json). A start that finds one puts things right before
+                                    anything else (put_right): the folder is never left without its store. Where
+                                    another store was put in the folder meanwhile, nothing is moved, it is said at
+                                    every start, and no other copy is put back until the first store is.
     a copy to download              The service hands a fresh, checked copy to a caller who sends the token in a
                                     header (app.py, GET /backup). Each one is written down, with when and how big.
 
@@ -49,6 +63,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Mapping, Sequence
 
 from . import private, settings
+from .extras import program, quoted
 
 log = logging.getLogger("parsica_chronicle.backup")
 
@@ -59,11 +74,16 @@ DEFAULT_POLICY = "rolling"          # what setup offers first, and uses when no 
 DAYS_KEPT = 7
 WEEKS_KEPT = 4
 CHECK_EVERY = 3600.0                # seconds between a local service's looks at whether today's copy is there
-IN_WORDS = {
-    "rolling": f"a copy a day; the {DAYS_KEPT} newest are kept, and one a week for the {WEEKS_KEPT} weeks before them",
-    "all": "a copy a day; every copy is kept",
-    "manual": "only when you ask: chronicle backup",
-}
+
+
+def policy_in_words(policy: str) -> str:
+    """How a local service backs its store up, as setup and status say it. What it does not know reads as manual."""
+    if policy == "rolling":
+        return f"a copy a day; the {DAYS_KEPT} newest are kept, and one a week for the {WEEKS_KEPT} weeks before them"
+    if policy == "all":
+        return "a copy a day; every copy is kept"
+    return f"only when you ask: {program()} backup"
+
 
 _DAILY = re.compile(r"chronicle-(\d{4})-(\d{2})-(\d{2})\.db")
 _ASKED = re.compile(r"chronicle-\d{4}-\d{2}-\d{2}T\d{6}Z-asked\.db")
@@ -73,8 +93,24 @@ SET_ASIDE = "set-aside"                 # in the store folder: where a restore p
 PENDING = "restore-pending.json"        # in the store folder: the copy a person asked to have put back
 REFUSED = "restore-refused.json"        # the last restore that was asked for and not done, with the reason
 RESTORES = "restores.log"               # one line for each restore that was done
+MOVING = "restore-moving.json"          # there only while a copy takes the store's place: what is being done
+UPDATES = "updates.log"                 # one line for each move to a newer layout: from, to, and the copy made first
 DOWNLOADS = "downloads.log"             # one line for each copy handed to a caller: when, and how big
 ROOM_TO_SPARE = 16 << 20                # what a copy has to leave free on its disk, beside its own size
+WENT_BACK = "went_back_from"            # in a line of restores.log: the newer layout an older version went back from
+BY_RESTORE = "restore"                  # a grant's revoked_by (oauth.py), when a copy of the store was put back
+# What a connector's key is kept in, in the order one row leans on another (oauth.py owns them), and what the service
+# keeps beside them in the meta table: its record of its tokens, and its rule for idle keys (oauth.TOKEN_MARKS and
+# oauth.IDLE_RULE, by their values: this module does not import that one). A restore carries all five over.
+KEY_TABLES = ("oauth_clients", "oauth_grants", "oauth_tokens")
+KEY_RECORDS = ("oauth_token_marks", "oauth_idle_rule")
+# Why a restore cannot keep the keys, each said after "The keys cannot be kept: ".
+NO_STORE = "there is no store here to take them from"
+STORE_NOT_READ = "the store this copy replaces could not be read"
+STORE_BEFORE_KEYS = "the store this copy replaces is from before Chronicle kept keys in its store"
+COPY_BEFORE_KEYS = "the copy is from before Chronicle kept keys in its store"
+ANOTHER_FORM = "the copy keeps its keys in another form than the store it replaces"
+NOT_WRITTEN = "the keys could not be written into the copy"
 STALE_DOWNLOAD_SECONDS = 3600.0         # a download's working file this old was left behind, and is removed
 
 
@@ -355,6 +391,25 @@ def copy_before_layout_change(store: Path, layout: int, now: datetime | None = N
     that got no further leaves no second copy, and a copy of another store, of this one before a copy was put back
     in its place, or one that has gone bad is never taken for this store's. Raises BackupError when the copy is
     due and cannot be made: the caller then leaves the store unopened."""
+    held = _layout_behind(store, layout)
+    if held is None:
+        return None
+    now = now or datetime.now(timezone.utc)
+    earlier = [made for made in before_copies(store) if int(_BEFORE.fullmatch(made.name)[1]) == layout]
+    made = make(store, before_name(now, layout), same_as=earlier)
+    if made in earlier:
+        log.info("the store holds layout %d and this version moves it to layout %d: the copy made first is %s, "
+                 "which an earlier start made of the store as it is now", held, layout, made.name)
+    else:
+        log.info("the store holds layout %d and this version moves it to layout %d: a copy was made first, %s",
+                 held, layout, made.name)
+    _note_update(Path(store), held, layout, made.name, now)
+    return made
+
+
+def _layout_behind(store: Path, layout: int) -> int | None:
+    """The layout the store holds, where it is an older one than *layout* and so a move to it is ahead; None where
+    there is no store, it cannot be read, or no move is ahead."""
     database = Path(store) / STORE_FILE
     if not database.exists():
         return None
@@ -362,17 +417,35 @@ def copy_before_layout_change(store: Path, layout: int, now: datetime | None = N
         held = layout_of(database)
     except BackupError:
         return None                         # a store that cannot be read is the store's own to refuse, as before
-    if held is None or held >= layout:
-        return None
-    earlier = [made for made in before_copies(store) if int(_BEFORE.fullmatch(made.name)[1]) == layout]
-    made = make(store, before_name(now or datetime.now(timezone.utc), layout), same_as=earlier)
-    if made in earlier:
-        log.info("the store holds layout %d and this version moves it to layout %d: the copy made first is %s, "
-                 "which an earlier start made of the store as it is now", held, layout, made.name)
-    else:
-        log.info("the store holds layout %d and this version moves it to layout %d: a copy was made first, %s",
-                 held, layout, made.name)
-    return made
+    return held if held is not None and held < layout else None
+
+
+def _note_update(store: Path, held: int, layout: int, copy: str | None, now: datetime) -> None:
+    """Write down, in updates.log, that this start moves the store from layout *held* to *layout*, and the copy
+    that was made first, or that none was. An older version that later finds the newer layout reads it to know
+    which copy that update made (_copy_to_go_back_to): it goes back to that one and to no other, and where the
+    update made none, it does not go back by itself. A start that begins the same move again with the same copy
+    adds no second line. A line that cannot be written is said in the log, and costs only this: going back takes
+    the hand steps it always took."""
+    entry = {"at": _when(now), "from": held, "to": layout, "copy": copy}
+    done = _lines(store / UPDATES)
+    if done and all(done[-1].get(name) == entry[name] for name in ("from", "to", "copy")):
+        return
+    try:
+        _add_line(store / UPDATES, entry)
+    except OSError as exc:
+        log.error("the move from layout %d to layout %d could not be written down in %s (%s). An older version "
+                  "then does not go back by itself from this store: it takes the copy named by hand.", held, layout,
+                  store / UPDATES, type(exc).__name__)
+
+
+def note_update_without_copy(store: Path, layout: int, now: datetime | None = None) -> None:
+    """What a service does in the place of the copy before a layout change, where it was told to make none
+    (CHRONICLE_COPY_BEFORE_UPDATE=off): it writes down that this update made no copy. So an older version never
+    takes a copy an earlier update left for this one's."""
+    held = _layout_behind(store, layout)
+    if held is not None:
+        _note_update(Path(store), held, layout, None, now or datetime.now(timezone.utc))
 
 
 # ---------------------------------------------------------------------- putting a copy back
@@ -383,15 +456,43 @@ def _write_private(where: Path, text: str) -> None:
     private.replace(where, text.encode("utf-8"))
 
 
+_LINES = threading.Lock()                   # one line at a time: a line taken off again never takes another's with it
+
+
 def _add_line(where: Path, entry: Mapping[str, Any]) -> None:
     """Add one line to a file only its owner can read. One not there yet is made its owner's alone from the start,
-    on every system (private.create)."""
-    try:
-        fd = private.create(where)
-    except FileExistsError:
-        fd = os.open(where, os.O_APPEND | os.O_WRONLY)
-    with os.fdopen(fd, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(dict(entry), sort_keys=True) + "\n")
+    on every system (private.create). The line goes in whole or not at all: where only part of it can be written,
+    as on a full disk, that part is taken off again before the error is raised. A line an earlier start left
+    without its end, killed while it wrote, is ended first. So a new line is never joined to another, and it is
+    read as written (_lines). Each line ends in a newline alone, on every system. Lines are added one at a time,
+    as the downloads' log has them from more than one thread."""
+    data = (json.dumps(dict(entry), sort_keys=True) + "\n").encode("utf-8")
+    with _LINES:
+        try:
+            fd = private.create(where)
+        except FileExistsError:
+            fd = os.open(where, os.O_RDWR | os.O_APPEND | getattr(os, "O_BINARY", 0))
+        try:
+            size = os.fstat(fd).st_size
+            if size:
+                os.lseek(fd, size - 1, os.SEEK_SET)
+                if os.read(fd, 1) != b"\n":
+                    data = b"\n" + data
+            try:
+                view = memoryview(data)
+                while view:
+                    written = os.write(fd, view)
+                    if not written:
+                        raise OSError(f"{where} took none of the line")
+                    view = view[written:]
+            except OSError:
+                try:
+                    os.ftruncate(fd, size)  # what went in of the line comes out again
+                except OSError:
+                    pass
+                raise
+        finally:
+            os.close(fd)
 
 
 def _lines(where: Path) -> list[dict[str, Any]]:
@@ -499,19 +600,33 @@ def ask_restore(store: Path, named: str, layout: int, now: datetime | None = Non
 
 
 def cancel_restore(store: Path) -> bool:
-    """Take back a restore that was asked for and not done yet. False when none was waiting."""
+    """Take back a restore that was asked for and not done yet. False when none was waiting, as where the note that
+    asked for one is left by a start that put its copy back and could not take the note away (_already_done): that
+    note is left for the next start to take away."""
     marker = Path(store) / PENDING
-    if not marker.exists():
+    if not marker.exists() or _already_done(Path(store), _one(marker) or {}):
         return False
     marker.unlink()
     return True
 
 
 def restore_state(store: Path) -> dict[str, Any]:
-    """Where restores stand: the copy waiting to be put back, the last one that was refused, and the last done."""
+    """Where restores stand: the copy waiting to be put back, the last one that was refused, and the last done.
+    A note that asks for a copy already put back, left by a start that could not take it away, is not waiting
+    (_already_done). While the copy put back last is not yet written down in restores.log (_cut_off, "line"), the
+    last done is read from the note of its move, as its line is to say it, with written_down false. Otherwise it is
+    the last line in restores.log, with written_down true."""
     store = Path(store)
-    done = _lines(store / RESTORES)
-    return {"pending": _one(store / PENDING), "refused": _one(store / REFUSED), "last": done[-1] if done else None}
+    pending = _one(store / PENDING)
+    if pending is not None and _already_done(store, pending):
+        pending = None
+    state, _aside, moving = _cut_off(store)
+    if state == "line" and moving is not None:
+        last: dict[str, Any] | None = {**moving, "written_down": False}
+    else:
+        done = _lines(store / RESTORES)
+        last = {**done[-1], "written_down": True} if done else None
+    return {"pending": pending, "refused": _one(store / REFUSED), "last": last}
 
 
 def _new_folder(parent: Path, name: str) -> Path:
@@ -537,10 +652,16 @@ def _remove_if_empty(where: Path | None) -> None:
             pass
 
 
-def _set_aside(store: Path, name: str) -> tuple[Path | None, list[str]]:
+def _set_aside(store: Path, name: str, doing: Mapping[str, Any] | None = None) -> tuple[Path | None, list[str]]:
     """Move the present store, its file and the two that sometimes sit beside it, into a folder of its own in the
     set-aside folder, made new for it (_new_folder). All of them or none: what was moved goes back when one cannot
-    be. Returns the folder and the names moved; no folder when there was nothing to move."""
+    be. Returns the folder and the names moved; no folder when there was nothing to move.
+
+    Before the first file moves, a note of the move is written in the store folder (MOVING): the folder the store
+    goes to, *doing*, what the line in restores.log will say, and how many lines that file holds now. It stands
+    until that line is written (_written_down). A start that finds it was cut off in between, and puts things right
+    first (put_right). The store's own file moves first and goes back last, so the folder holds it exactly when
+    nothing is half done."""
     database = store / STORE_FILE
     if database.exists():
         try:                                # fold what is still in the log into the file, so that it stands alone
@@ -552,17 +673,223 @@ def _set_aside(store: Path, name: str) -> tuple[Path | None, list[str]]:
     if not present:
         return None, []
     aside = _new_folder(store / SET_ASIDE, name)
+    try:
+        _write_private(store / MOVING, json.dumps({"aside": aside.name, "lines": len(_lines(store / RESTORES)),
+                                                   "done": {**dict(doing or {}), "set_aside": str(aside)}},
+                                                  sort_keys=True) + "\n")
+    except OSError:
+        _remove_if_empty(aside)
+        raise
     moved: list[Path] = []
     try:
         for item in present:
             os.replace(item, aside / item.name)
             moved.append(item)
     except OSError:
-        for item in moved:
-            os.replace(aside / item.name, item)
-        _remove_if_empty(aside)
+        _back_from(aside, store)
         raise
     return aside, [item.name for item in moved]
+
+
+def _back_from(aside: Path, store: Path) -> None:
+    """Put a store that was set aside back where it was, whole: what sits beside its file first and the file
+    itself last, then the folder it was in and the note of the move are taken away."""
+    for item in sorted((path for path in aside.glob(f"{STORE_FILE}*") if path.is_file()), reverse=True):
+        os.replace(item, store / item.name)
+    _remove_if_empty(aside)
+    (store / MOVING).unlink(missing_ok=True)
+
+
+def _written_down(store: Path, done: Mapping[str, Any]) -> None:
+    """Add what was done to restores.log, and then take the note of the move away: the copy is in the store's
+    place and it is written down, so nothing is left to put right. Where the line cannot be written, that is said
+    (_not_written_down). Where a store was set aside, the note of the move stays, and a later start writes the line
+    from it (put_right). Where none was, there is no note, and the line is not written."""
+    try:
+        _add_line(store / RESTORES, done)
+    except OSError as exc:
+        _not_written_down(store, done, exc)
+        return
+    try:
+        (store / MOVING).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _not_written_down(store: Path, done: Mapping[str, Any], exc: OSError) -> None:
+    """Say that the line of a copy put back could not be written in restores.log: at the start that put it back,
+    and at each start after while the note of the move stands (put_right). That note is then the only record of
+    where the store it replaced is, so until the line is written no other copy is put back (_put_back)."""
+    where = Path(store) / RESTORES
+    if not done.get("set_aside"):           # no store was set aside, so no note of this move stands
+        log.warning("%s could not be written (%s), so the copy put back, %s, is not written down there.", where,
+                    type(exc).__name__, done.get("copy"))
+        return
+    log.warning("%s could not be written (%s), so the copy put back, %s, is not written down there yet. The store "
+                "it replaced is in %s. Until it can be written, this is said at each start, and no other copy is put "
+                "back: a restore asked for is refused, and no start goes back by itself.", where,
+                type(exc).__name__, done.get("copy"), done["set_aside"])
+
+
+def _cut_off(store: Path) -> tuple[str, Path | None, dict[str, Any] | None]:
+    """How an earlier start left the folder, read from the note of its move (MOVING) and touching nothing: a word
+    for it, the folder the store was set aside in, and what the line in restores.log was to say.
+
+    ""          there is no note: nothing was cut off.
+    "back"      the store is in its set-aside folder and nothing is in its place: it goes back.
+    "gone"      nothing is in the store's place, and the store is not in its set-aside folder either.
+    "two"       the store is in its set-aside folder, and what stands in its place is not what this move was
+                putting there: a store made since by a command or by another version, or a copy another version
+                put back. The working file is still there, or restores.log holds a line since that is not this
+                move's own.
+    "line"      the copy is in the store's place, and only its line in restores.log is missing.
+    "written"   the copy is in place and written down: only the note is left.
+    "unmoved"   the store is in its place and no store is in the set-aside folder: nothing moved, or the folder
+                was moved away since."""
+    store = Path(store)
+    marker = store / MOVING
+    if not marker.exists():
+        return "", None, None
+    note = _one(marker) or {}
+    name = Path(str(note.get("aside") or "")).name
+    aside = store / SET_ASIDE / name if name else None
+    kept = aside is not None and (aside / STORE_FILE).is_file()
+    done = {**note["done"], "set_aside": str(aside)} if kept and isinstance(note.get("done"), dict) else None
+    if not (store / STORE_FILE).exists():
+        return ("back" if kept else "gone"), aside, done
+    if not kept:
+        return "unmoved", aside, done
+    logged, before = _lines(store / RESTORES), note.get("lines")
+    counted = type(before) is int and 0 <= before <= len(logged)
+    since = logged[before:] if counted else logged[-1:]
+    own = [line for line in since if done is not None and (line.get("at"), line.get("copy"), Path(str(
+        line.get("set_aside") or "")).name) == (done.get("at"), done.get("copy"), name)]
+    if own:
+        return "written", aside, done
+    if done is None or (store / ".restore.tmp").exists() or (counted and since):
+        return "two", aside, done
+    return "line", aside, done
+
+
+def about_the_store_from_before(store: Path, layout: int) -> list[str]:
+    """What is said, as lines for a person, where an earlier start was cut off and two stores stand (_cut_off):
+    where the store from before is, how it is put back, and what waits meanwhile. Nothing where that is not so."""
+    state, aside, _done = _cut_off(store)
+    if state != "two" or aside is None:
+        return []
+    database = aside / STORE_FILE
+    try:
+        held = layout_of(database)
+    except BackupError:
+        held = None
+    how = f"{program()} restore {quoted([str(database)])}, then restart the service"
+    return ["An earlier start was cut off while it put a copy back, after it had set the store aside, and a store was "
+            "put in this folder since, by a command or by another version of Chronicle. The store from before is "
+            f"whole in {aside}.",
+            (f"It holds layout {held}, from a newer version of Chronicle than this one, which is the one that can put "
+             f"it back: with that version, {how}." if held is not None and held > layout else f"To put it back: {how}."),
+            "The store in use is set aside first and nothing is deleted. This is said at each start until that is "
+            "done, or that folder is moved away. Until then no other copy is put back, and no start goes back to an "
+            "update's copy by itself."]
+
+
+def about_the_copy_not_written_down(store: Path) -> list[str]:
+    """What is said, as lines for a person, while a copy put back is not yet written down in restores.log, because
+    the start that put it back was cut off or could not write that file (_cut_off, "line"): which copy is in the
+    store's place, where the store it replaced is, and what waits meanwhile, as each start says it
+    (_not_written_down). Nothing where that is not so."""
+    state, aside, done = _cut_off(store)
+    if state != "line" or done is None:
+        return []
+    return [f"The copy in the store's place, {done.get('copy')}, was put back at an earlier start and is not written "
+            f"down in {Path(store) / RESTORES} yet: that start was cut off, or could not write that file. The store "
+            f"it replaced is in {aside}.",
+            "Each start writes that line if it can, and until it is written, no other copy is put back and no start "
+            "goes back by itself. A copy asked for meanwhile is put back at the next start only if that start can "
+            "write the line first, and is refused otherwise."]
+
+
+def put_right(store: Path, layout: int) -> Path | None:
+    """What a start does before anything else, where an earlier start was cut off while a copy took the store's
+    place, by the process being killed or the power going: the note of that move is still there (MOVING), and
+    _cut_off reads from it how the folder was left.
+
+    Cut off before the copy was in the store's place, the store that was set aside goes back where it was, whole,
+    and this start does the restore, or the going back, again from the beginning, keys and all. Cut off after, the
+    copy is in place and only its line in restores.log is missing: it is written from the note, and where it cannot
+    be, that is said and the note stays until a start can write it (_not_written_down). So the folder is not left
+    without its store, and a start does not make a new, empty one in its place and run on it.
+
+    One case is left to the person. Where the store was set aside and what stands in its place now is not what
+    this move was putting there, there are two stores and no telling which is wanted. Nothing is moved, and it is
+    said at every start, with where the first one is and how to put it back, until it is put back or its folder is
+    moved away. Returns that folder then, and None otherwise: while it stands, no other copy is put back and no
+    start goes back by itself (prepare), so the note is written over only by putting that store back, and is put
+    back as it was where that fails, but where the store in use could not be moved back either (_two_again).
+
+    Raises OSError where a store that was set aside cannot be moved back: the service then does not start on an
+    empty folder. Where it has gone from its set-aside folder, the note stays for prepare to stop on."""
+    store = Path(store)
+    state, aside, done = _cut_off(store)
+    if not state:
+        return None
+    marker, working = store / MOVING, store / ".restore.tmp"
+    if state == "two":
+        log.error("%s", " ".join(about_the_store_from_before(store, layout)))
+        return aside
+    if state == "gone":
+        _leftovers(working)
+        return None                         # the note stays: only a copy that is waiting can take the store's place
+    if state == "back":
+        try:
+            _back_from(aside, store)
+        except OSError as exc:
+            log.error("an earlier start was cut off after it set the store aside, and the store could not be "
+                      "moved back from %s (%s). Nothing was deleted: it is whole in that folder.", aside,
+                      type(exc).__name__)
+            raise
+        log.warning("an earlier start was cut off while it put a copy back, after it had set the store aside. "
+                    "The store is back in its place as it was, and this start begins again.")
+        _leftovers(working)
+    elif state == "line":
+        try:
+            _add_line(store / RESTORES, done)
+        except OSError as exc:
+            _not_written_down(store, done, exc)
+            return None                     # the note stays, and the next start tries again
+        log.warning("an earlier start put a copy back, %s, and was cut off, or could not write restores.log, "
+                    "before it wrote that down. It is written down now. The store it replaced is in %s",
+                    done.get("copy"), aside)
+    elif state == "unmoved":
+        _remove_if_empty(aside)             # cut off before anything moved: the store is as it was
+        _leftovers(working)
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return None
+
+
+def _not_without_its_store(store: Path) -> None:
+    """Stop a start in a folder whose store an earlier start set aside and was cut off, where that store has gone
+    from its set-aside folder since and no copy has taken its place (_cut_off, "gone"). There was a store here a
+    moment ago, so a new, empty one is not made in its place without a person saying so. Raises FileNotFoundError."""
+    state, aside, _done = _cut_off(store)
+    if state != "gone":
+        return
+    log.error("an earlier start was cut off after it set the store aside%s, and that store is not there now, so "
+              "this folder has no store. This start does not make a new, empty one in its place. Put that folder "
+              "back as it was and start again. To start on a new, empty store all the same, take the note of that "
+              "move away first: %s", f" in {aside}" if aside is not None else "", Path(store) / MOVING)
+    raise FileNotFoundError(str((aside or Path(store) / SET_ASIDE) / STORE_FILE))
+
+
+def _same_file(one: Path, other: Path) -> bool:
+    """Whether two paths name one file. False where either is not there."""
+    try:
+        return os.path.samefile(one, other)
+    except (OSError, ValueError):
+        return False
 
 
 def _with_its_wal(database: Path) -> int:
@@ -572,19 +899,26 @@ def _with_its_wal(database: Path) -> int:
 
 
 def _already_done(store: Path, asked: Mapping[str, Any]) -> bool:
-    """Whether the restore a note asks for is the last one done: a start put the copy back and could not take the
-    note away. Known only by the ask's own id, never by when it was asked for or the copy's name: two asks can share
-    both. A note without an id is never taken for done."""
+    """Whether the restore a note asks for was done already: a start put the copy back and could not take the note
+    away, or was cut off before it could. restores.log says so in the restore's own line, wherever it is: a later
+    start may have written another since, as for a going back. While that line cannot be written, the note of the
+    move says so, with the copy in the store's place (_cut_off, "line"). Done again, the copy in place would be set
+    aside in a second folder, and the note of the move written over with that one, so nothing would say any more
+    where the store from before is. Known only by the ask's own id, which no other ask has, never by when it was
+    asked for or the copy's name: two asks can share both. A note without an id is never taken for done."""
     ask = asked.get("ask")
     if not isinstance(ask, str) or not ask:
         return False
-    done = _lines(store / RESTORES)
-    return bool(done) and done[-1].get("ask") == ask
+    if any(line.get("ask") == ask for line in _lines(store / RESTORES)):
+        return True
+    state, _aside, moving = _cut_off(store)
+    return state == "line" and moving is not None and moving.get("ask") == ask
 
 
 def _drop_note(marker: Path) -> None:
     """Take away the note that asked for a restore, once the restore is done. One that cannot be taken away is said
-    in the log, and the next start knows from restores.log that the restore was done and does not do it twice."""
+    in the log, and the next start knows from restores.log, or from the note of the move while that line cannot be
+    written, that the restore was done and does not do it twice (_already_done)."""
     try:
         marker.unlink(missing_ok=True)
     except OSError as exc:
@@ -592,14 +926,202 @@ def _drop_note(marker: Path) -> None:
                   "sees that it was done and does not put it back twice. The note: %s", type(exc).__name__, marker)
 
 
-def apply_pending_restore(store: Path, layout: int, now: datetime | None = None) -> dict[str, Any] | None:
+def _open_grants(database: Path) -> set[str]:
+    """The keys that ChatGPT and Claude connected with and that are still open in *database*, a store or a copy of
+    one: its grants not revoked (oauth.py), by id. None in a file that cannot be read so, or in a layout from
+    before there were any."""
+    try:
+        with closing(_read_only(database)) as conn:
+            return {row[0] for row in conn.execute("SELECT id FROM oauth_grants WHERE revoked_at IS NULL")}
+    except (sqlite3.Error, OSError, ValueError):
+        return set()
+
+
+def open_grants(database: Path) -> int:
+    """How many keys of ChatGPT and Claude are still open in *database* (_open_grants)."""
+    return len(_open_grants(database))
+
+
+class _NotCarried(Exception):
+    """The keys could not be carried into a copy. Its one argument is why, in the words above."""
+
+
+def _key_columns(conn: sqlite3.Connection) -> dict[str, list[str]] | None:
+    """Each key table's columns in a database, by name; None where one of the tables is not there."""
+    found = {}
+    for table in KEY_TABLES:
+        columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+        if not columns:
+            return None
+        found[table] = columns
+    return found
+
+
+def keys_kept(present: Path, copy: Path) -> str | None:
+    """Whether putting *copy* in the place of the store *present* can keep the keys: None when it can, and else
+    why not, in words. Read and nothing more, so the command can say it before anything is done, and the start
+    that puts the copy back asks the same thing the same way (_carry_keys). The keys can be kept where there is a
+    store to take them from, it can be read, and it and the copy keep keys in the same tables with the same
+    columns."""
+    present, copy = Path(present), Path(copy)
+    if not present.is_file():
+        return NO_STORE
+    try:
+        with closing(_read_only(present)) as conn:
+            mine = _key_columns(conn)
+            if mine is not None:
+                for table in KEY_TABLES:
+                    conn.execute(f"SELECT count(*) FROM {table}").fetchone()
+                conn.execute("SELECT count(*) FROM meta").fetchone()
+    except (sqlite3.Error, OSError, ValueError):
+        return STORE_NOT_READ
+    if mine is None:
+        return STORE_BEFORE_KEYS
+    try:
+        with closing(_read_only(copy)) as conn:
+            theirs = _key_columns(conn)
+    except (sqlite3.Error, OSError, ValueError):
+        return ANOTHER_FORM                 # a copy that cannot be read is refused before this is asked
+    if theirs is None:
+        return COPY_BEFORE_KEYS
+    same = all(sorted(theirs[table]) == sorted(mine[table]) for table in KEY_TABLES)
+    if not same or any(not set(needed) <= set(mine[table]) for table, needed in _KEY_COLUMNS.items()):
+        return ANOTHER_FORM
+    return None
+
+
+# What carrying the keys reads by name in each key table: the column a row is known by, and how a grant ends.
+_KEY_COLUMNS = {"oauth_clients": ("id",), "oauth_grants": ("id", "revoked_at", "revoked_by"),
+                "oauth_tokens": ("hash", "grant_id")}
+# What carrying the keys takes out of the working file first, so that the keys of the store being replaced go in
+# whole: the copy's own keys, and its two records of KEY_RECORDS. These are the only rows a restore removes. They
+# go from the working file of a copy and never from a store in use, the copy itself keeps them, and nothing a
+# person wrote is among them. Written out in full so that the test that lists every row Chronicle deletes
+# (tests/test_nokeep.py) reads them here.
+_COPYS_KEYS_OUT = ("DELETE FROM oauth_tokens", "DELETE FROM oauth_grants", "DELETE FROM oauth_clients",
+                   "DELETE FROM meta WHERE key IN ('oauth_token_marks', 'oauth_idle_rule')")
+
+
+def _only_in_copy(present: Path, copy: Path) -> int:
+    """How many keys are open in *copy* that the store *present* holds nothing of, open or ended. None in a file
+    that cannot be read so."""
+    try:
+        with closing(_read_only(present)) as conn:
+            known = {row[0] for row in conn.execute("SELECT id FROM oauth_grants")}
+    except (sqlite3.Error, OSError, ValueError):
+        return 0
+    return len(_open_grants(copy) - known)
+
+
+def _carry_keys(present: Path, working: Path, now: datetime) -> tuple[int, int]:
+    """Put the keys of the store *present* into *working*, the working file of a copy about to take its place, in
+    the place of the copy's own. Returns how many of them are open, and how many keys only the copy held and were
+    ended.
+
+    Keys are not part of what a restore puts back. A copy holds them as they stood when it was made: one ended since
+    would be open again, one approved since would be gone, and a refresh token used since would work a second time.
+    So the three key tables come from the store being replaced, whole, with what the service keeps of its tokens
+    and of its idle rule. Ended keys stay ended, working keys keep working, and the check of the tokens at the next
+    start still runs against the record of this store, never against the copy's.
+
+    A key that only the copy holds cannot be carried: the store being replaced knows nothing of it, as when that
+    store was started fresh after the one the copy came from was lost. Such a key ends, as one a restore cannot keep
+    (BY_RESTORE), and stays in the store with its connector's registration, so the connector is told why and asks
+    to connect again. It opened nothing before the restore either.
+
+    All of it is one transaction in the working file: the copy itself stays as it was made. Raises _NotCarried,
+    with the working file as it was."""
+    from .store import iso
+
+    why = keys_kept(present, working)
+    if why is not None:
+        raise _NotCarried(why)
+    try:
+        with closing(_read_only(present)) as source:
+            columns = _key_columns(source) or {}
+            rows = {table: source.execute(f"SELECT {', '.join(columns[table])} FROM {table}").fetchall()
+                    for table in KEY_TABLES}
+            records = source.execute(
+                f"SELECT key, value FROM meta WHERE key IN ({', '.join('?' * len(KEY_RECORDS))})",
+                KEY_RECORDS).fetchall()
+    except (sqlite3.Error, OSError, ValueError, KeyError):
+        raise _NotCarried(STORE_NOT_READ) from None
+    at = {table: {name: columns[table].index(name) for name in names} for table, names in _KEY_COLUMNS.items()}
+    known = {table: {row[at[table][_KEY_COLUMNS[table][0]]] for row in rows[table]} for table in KEY_TABLES}
+    try:
+        with closing(sqlite3.connect(f"{Path(working).resolve().as_uri()}?mode=rw", uri=True, timeout=30.0)) as conn:
+            with conn:
+                theirs = {table: conn.execute(f"SELECT {', '.join(columns[table])} FROM {table}").fetchall()
+                          for table in KEY_TABLES}
+                grant = at["oauth_grants"]
+                only, ended = [], 0
+                for row in theirs["oauth_grants"]:
+                    if row[grant["id"]] in known["oauth_grants"]:
+                        continue
+                    row = list(row)
+                    if row[grant["revoked_at"]] is None:
+                        row[grant["revoked_at"]], row[grant["revoked_by"]] = iso(now), BY_RESTORE
+                        ended += 1
+                    only.append(tuple(row))
+                theirs_only = {row[grant["id"]] for row in only}
+                token = at["oauth_tokens"]
+                rows["oauth_clients"] += [row for row in theirs["oauth_clients"]
+                                          if row[at["oauth_clients"]["id"]] not in known["oauth_clients"]]
+                rows["oauth_grants"] += only
+                rows["oauth_tokens"] += [row for row in theirs["oauth_tokens"] if row[token["grant_id"]] in theirs_only
+                                         and row[token["hash"]] not in known["oauth_tokens"]]
+                for statement in _COPYS_KEYS_OUT:
+                    conn.execute(statement)
+                for table in KEY_TABLES:
+                    names = columns[table]
+                    conn.executemany(f"INSERT INTO {table} ({', '.join(names)}) VALUES "
+                                     f"({', '.join('?' * len(names))})", rows[table])
+                conn.executemany("INSERT INTO meta(key, value) VALUES (?, ?)", records)
+            kept = conn.execute("SELECT count(*) FROM oauth_grants WHERE revoked_at IS NULL").fetchone()[0]
+            return kept, ended
+    except (sqlite3.Error, OSError, ValueError):
+        raise _NotCarried(NOT_WRITTEN) from None
+
+
+def _end_grants(database: Path, now: datetime) -> int:
+    """Revoke every grant still open in *database*, the working file of a copy about to be put back, and return
+    how many. The mark is the one oauth.py's own revocations leave, with restore for who did it. This is what a
+    restore does where it cannot carry the keys over from the store it replaces (_carry_keys).
+
+    A copy holds the grants as they stood when it was made. One revoked since would be open again, and so would the
+    key of a connector a changed token had shut out, where the copy is from before the change and keeps no marks of
+    the tokens to tell by. So such a restore ends them all, in the working file, before it takes the store's place:
+    the store never stands there with one open. Each connector then asks to connect again, and the person pastes the
+    token once in each. The static tokens are the service's settings, not the store's, and a restore leaves them
+    as they are. A layout from before there were grants has none to end. Raises sqlite3.Error."""
+    from .store import iso
+
+    with closing(sqlite3.connect(f"{Path(database).resolve().as_uri()}?mode=rw", uri=True, timeout=30.0)) as conn:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'oauth_grants'").fetchone() is None:
+            return 0
+        with conn:
+            return conn.execute("UPDATE oauth_grants SET revoked_at = ?, revoked_by = ? WHERE revoked_at IS NULL",
+                                (iso(now), BY_RESTORE)).rowcount
+
+
+def apply_pending_restore(store: Path, layout: int, now: datetime | None = None, *,
+                          only: Path | None = None) -> dict[str, Any] | None:
     """What a service does first of all when it starts, before it opens its store: put back the copy a person
     asked for with chronicle restore, if one is waiting. The copy is read through SQLite, so what it holds in a
-    write-ahead log beside it comes too, and checked again. The present store is set aside in a folder of its own,
+    write-ahead log beside it comes too, and checked again. The keys that ChatGPT and Claude hold are carried over
+    from the present store before the copy takes its place (_carry_keys); where they cannot be, every key the copy
+    holds is ended there (_end_grants), and the reason is kept. The present store is set aside in a folder of its own,
     never deleted. A copy that cannot be used is refused, the reason is written down, and the store stays exactly
-    as it is. Once the copy is in the store's place the restore is done, and said to be, even when the note that
-    asked for it cannot be taken away: a later start knows it from restores.log and does not do it twice. Returns
-    what was done, or None when nothing was waiting, the restore was refused, or it was done before."""
+    as it is. Every copy is refused so while the one put back before is not yet written down (_put_back). Once
+    the copy is in the store's place the restore is done, and said to be, even when the note that asked for it
+    cannot be taken away: a later start knows it from restores.log, or from the note of the move
+    while that line cannot be written, and does not do it twice. Returns what was done, or None when nothing was
+    waiting, the restore was refused, or it was done before.
+
+    *only* is the folder of a store from before, where an earlier start was cut off and two stores stand
+    (put_right). Then the one copy that is put back is that store itself. Any other waits, and it is said: put
+    back now, it would write over the note that says where that store is. Where putting that store back fails,
+    that note is put back as it was, but where the store in use could not be moved back either (_two_again)."""
     store = Path(store)
     marker = store / PENDING
     if not marker.exists():
@@ -609,29 +1131,18 @@ def apply_pending_restore(store: Path, layout: int, now: datetime | None = None)
     if _already_done(store, asked):
         _drop_note(marker)                  # put back at an earlier start, which could not take the note away
         return None
-    temporary = store / ".restore.tmp"
+    if only is not None and not _same_file(Path(str(asked.get("copy") or "")), only / STORE_FILE):
+        log.error("a copy is waiting to be put back, %s. It waits while the store from before is in %s: it is put "
+                  "back at the first start after that store is put back, or its folder is moved away.",
+                  Path(str(asked.get("copy") or "")).name, only)
+        return None
     try:
         named = asked.get("copy")
         if not isinstance(named, str) or not named:
             raise BackupError("the note that asked for a restore names no copy")
         copy = Path(named)
-        held = check_copy(copy, layout)
-        if free_room(store) < _with_its_wal(copy) + ROOM_TO_SPARE:
-            raise BackupError(f"there is not room on the disk to put {copy.name} back beside the store it replaces")
-        try:                                # through SQLite: what the copy holds in its write-ahead log comes too
-            _write_checked(copy, "ro", temporary, f"{copy.name} did not come through whole, so it is not put back")
-        except sqlite3.Error as exc:
-            raise BackupError(f"{copy.name} could not be read as a store: {type(exc).__name__}") from None
-        aside, moved = _set_aside(store, _stamp(now))
-        try:
-            os.replace(temporary, store / STORE_FILE)
-        except OSError:
-            for name in moved:              # the store goes back where it was: never left without one
-                os.replace(aside / name, store / name)
-            _remove_if_empty(aside)
-            raise
+        done, keys = _put_back(store, copy, layout, now, {"ask": asked.get("ask"), "asked_at": asked.get("asked_at")})
     except (BackupError, OSError) as exc:
-        _leftovers(temporary)
         why = str(exc) if isinstance(exc, BackupError) else f"the files could not be moved: {type(exc).__name__}"
         try:
             _write_private(store / REFUSED, json.dumps({"copy": str(asked.get("copy") or ""), "refused_at": _when(now),
@@ -642,28 +1153,288 @@ def apply_pending_restore(store: Path, layout: int, now: datetime | None = None)
         log.error("the restore that was asked for was not done, and the store is as it was: %s", why)
         return None
     # The copy is in the store's place: that is what was done, whatever becomes of the note that asked for it.
-    done = {"ask": asked.get("ask"), "at": _when(now), "asked_at": asked.get("asked_at"), "copy": copy.name,
-            "layout": held, "set_aside": str(aside) if moved else None}
-    try:
-        _add_line(store / RESTORES, done)
-    except OSError:
-        pass
+    _written_down(store, done)
     _drop_note(marker)
-    log.info("a copy was put back: %s. The store it replaced is in %s", copy.name, aside if moved else "no folder: "
+    log.info("a copy was put back: %s. The store it replaced is in %s", copy.name, done["set_aside"] or "no folder: "
              "there was none")
+    _say_keys(*keys)
     return done
 
 
+def _put_back(store: Path, copy: Path, layout: int, now: datetime,
+              about: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], tuple[int | str, int, int]]:
+    """Put *copy* in the place of the store in the folder *store*: checked, read through SQLite into a working
+    file, the keys settled in that file (_keys_into), the present store set aside whole, and then the one move.
+    Returns what was done, as its line in restores.log has it, with *about* in it, what the caller knows of why;
+    and what became of the keys (for _say_keys). Raises BackupError or OSError with the store as it was and no
+    working file left, but where two stores stood, below, and where the store could not be moved back from its
+    set-aside folder: the note of the move then stays, and says where it is. Between the store's move and the
+    copy's, the note of the move says what is being done, so a start cut off there is put right by the next
+    (put_right); the caller takes it away (_written_down).
+
+    Refused before anything is done where the note of an earlier move still stands with its copy in place and its
+    line in restores.log not written (_cut_off, "line"): that note is then the only record of where the store from
+    before is, and putting this copy back would write this one's note over it. A restore is then refused with that
+    reason, and a going back does not go back.
+
+    Where two stores stand (_cut_off, "two"), the copy is the store from before (apply_pending_restore), and this
+    move's note takes the place of the earlier one, the only record of where that store is, until it is back.
+    Where it fails, the earlier note is put back, and the folder is left with two stores as it was, so each start
+    still says so, but where the store in use could not be moved back either (_two_again)."""
+    state, earlier, standing = _cut_off(store)
+    if state == "line":
+        raise BackupError(f"the copy put back before, {(standing or {}).get('copy')}, is not yet written down in "
+                          f"{Path(store) / RESTORES}, which could not be written. The store it replaced is in "
+                          f"{earlier}, and no other copy is put back until that line is written")
+    marker, temporary = store / MOVING, store / ".restore.tmp"
+    before = marker.read_bytes() if state == "two" and earlier is not None else None
+    marked = before is not None and temporary.exists()     # the working file a cut-off start left: it shows the two
+    try:
+        held = check_copy(copy, layout)
+        if free_room(store) < _with_its_wal(copy) + ROOM_TO_SPARE:
+            raise BackupError(f"there is not room on the disk to put {copy.name} back beside the store it replaces")
+        try:                                # through SQLite: what the copy holds in its write-ahead log comes too
+            _write_checked(copy, "ro", temporary, f"{copy.name} did not come through whole, so it is not put back")
+        except sqlite3.Error as exc:
+            raise BackupError(f"{copy.name} could not be read as a store: {type(exc).__name__}") from None
+        keys = _keys_into(store / STORE_FILE, temporary, copy.name, now)
+        done = {**dict(about or {}), "at": _when(now), "copy": copy.name, "layout": held, **_keys_done(*keys)}
+        aside, moved = _set_aside(store, _stamp(now), done)
+        try:
+            os.replace(temporary, store / STORE_FILE)
+        except OSError:
+            if aside is not None:           # the store goes back where it was: never left without one
+                _back_from(aside, store)
+            raise
+    except (BackupError, OSError):
+        if before is not None and earlier is not None:
+            _two_again(store, before, marked, earlier)
+        if not marked:
+            _leftovers(temporary)
+        raise
+    return {**done, "set_aside": str(aside) if moved else None}, keys
+
+
+def _two_again(store: Path, note: bytes, marked: bool, aside: Path) -> None:
+    """Leave the folder with two stores as it was (_cut_off, "two") where putting the store from before back, from
+    *aside*, failed. *note*, the note of the earlier move as it was read, is put back wherever the store in use is
+    back in its place, whether this move's own note went with it (_back_from) or still stands. Where *marked*, the
+    working file the cut-off start left, which is what shows the two, stays, or is made again, empty, where this
+    attempt took it away. So each start still says where that store is, and no other copy is put back meanwhile
+    (put_right). Where the store in use could not be moved back, this move's own note stays, as it says where that
+    store is, and the log says where the store from before is, as nothing else says so from then on. Where the note
+    or the working file cannot be put back, that is said too, with where the store from before is and how to put it
+    back."""
+    store = Path(store)
+    marker, temporary = store / MOVING, store / ".restore.tmp"
+    how = (f"It is whole in {aside}. To put it back: {program()} restore {quoted([str(aside / STORE_FILE)])}, then "
+           "restart the service.")
+    try:
+        current = marker.read_bytes() if marker.exists() else None
+        if current != note and (current is None or (store / STORE_FILE).exists()):
+            private.replace(marker, note)   # the store in use is back in its place: this move's note is spent
+        elif current != note:
+            log.error("the store from before was not put back, and the store in use could not be moved back from its "
+                      "set-aside folder either. The note of this move says where that is, and nothing else will say "
+                      "where the store from before is. %s", how)
+    except OSError as exc:
+        log.error("the store from before was not put back, and the note that says where it is could not be put back "
+                  "as it was (%s), so no later start says where it is. %s", type(exc).__name__, how)
+        return
+    if marked and not os.path.exists(temporary):
+        try:
+            private.replace(temporary, b"")     # with private's waits, where another program holds that name a moment
+        except OSError as exc:
+            log.error("the store from before was not put back, and the file that shows two stores stand could not be "
+                      "made again (%s), so the next start may write down the restore that was cut off as if it were "
+                      "done, and stop saying where the store from before is. %s", type(exc).__name__, how)
+
+
+def _keys_into(present: Path, working: Path, name: str, now: datetime) -> tuple[int | str, int, int]:
+    """Settle the keys in *working*, the working file of the copy *name*, before it takes the place of the store
+    *present*: carried over from that store, or, where they cannot be, every one the copy holds ended. Returns
+    how many open keys were kept, or else why none could be, in words; how many the copy held open and were
+    ended; and, where none could be kept, how many the present store holds open that the copy does not. Those last
+    go with the store that is set aside and open nothing afterwards either, so they are counted, and said. Raises
+    BackupError where the keys could be neither carried nor ended: the copy is then not put back."""
+    try:
+        return (*_carry_keys(present, working, now), 0)
+    except _NotCarried as exc:
+        why = str(exc)
+    in_copy = _open_grants(working)
+    try:                                    # in the working file: the copy itself stays as it was made
+        ended = _end_grants(working, now)
+    except sqlite3.Error as exc:
+        raise BackupError(f"the keys that ChatGPT and Claude hold in {name} could not be ended "
+                          f"({type(exc).__name__}), so it is not put back") from None
+    return why, ended, len(_open_grants(present) - in_copy)
+
+
+def _keys_done(kept: int | str, ended: int, gone: int) -> dict[str, Any]:
+    """What a restore did with the keys, for its line in restores.log."""
+    if isinstance(kept, int):
+        return {"keys": "kept", "grants_kept": kept, "grants_ended": ended, "grants_set_aside": 0}
+    return {"keys": "ended", "keys_why": kept, "grants_kept": 0, "grants_ended": ended, "grants_set_aside": gone}
+
+
+def _say_keys(kept: int | str, ended: int, gone: int) -> None:
+    """The same, in the log. Where the keys were kept: quietly, with a warning for any that only the copy held,
+    which end. Where they could not be kept: a warning where any ended, or where the store the copy replaced could
+    not be read, since nobody can say that store held no key, with what to do about a connector added after the copy
+    was made (ADDED_AFTER)."""
+    if isinstance(kept, int):
+        if kept:
+            log.info("the keys that ChatGPT and Claude hold were kept: %d open. A restore puts back the journal and "
+                     "the memories, not the keys.", kept)
+        if ended:
+            log.warning("the copy held %d key(s) that the store it replaced does not know. They could not be kept, so "
+                        "they are ended. Each of their connectors asks to connect again, with the token.", ended)
+        return
+    if ended or gone:
+        log.warning("the keys could not be kept: %s. Putting the copy back ended %d key(s) that ChatGPT or Claude "
+                    "held: %d open in the copy, and %d in the store it replaced that the copy does not hold. Each "
+                    "connector asks to connect again, with the token. %s", kept, ended + gone, ended, gone, ADDED_AFTER)
+    elif kept == STORE_NOT_READ:            # none was ended, but the keys of the store it replaced open nothing now
+        log.warning("the keys could not be kept: %s. Each connector asks to connect again, with the token. %s", kept,
+                    ADDED_AFTER)
+
+
+NOT_WRITTEN_DOWN = "nothing here says which copy that update made first"
+NO_COPY_MADE = "that update made no copy first"
+
+
+def _copy_to_go_back_to(store: Path, layout: int) -> tuple[Path | None, str]:
+    """The copy an older version goes back to, or else why there is none, in words: the copy made first by the
+    update that last took this store past *layout*, the newest layout this code knows. Which copy that is, the
+    update wrote down as it made it (_note_update). It is that copy or none: not a copy an earlier update left,
+    which holds less, not one the update never made, and not one that has gone or cannot be read."""
+    for entry in reversed(_lines(store / UPDATES)):
+        start, end = entry.get("from"), entry.get("to")
+        if type(start) is not int or type(end) is not int or not start <= layout < end:
+            continue
+        named = entry.get("copy")
+        if named is None:
+            return None, NO_COPY_MADE
+        if not isinstance(named, str) or _BEFORE.fullmatch(named) is None:
+            return None, NOT_WRITTEN_DOWN
+        made = folder(store) / named
+        if not made.is_file():
+            return None, f"the copy that update made first, {named}, is not in {folder(store)}"
+        try:
+            check_copy(made, layout)
+        except BackupError as exc:
+            return None, f"the copy that update made first cannot be used: {exc}"
+        return made, ""
+    return None, NOT_WRITTEN_DOWN
+
+
+def go_back(store: Path, layout: int, now: datetime | None = None) -> dict[str, Any] | None:
+    """What a service does as it starts on a store of a newer layout than *layout*, the newest this code knows:
+    it goes back by itself. The copy the update made before it changed the layout is put back (_put_back), and the
+    newer store is set aside whole, so what was written since the update is in the set-aside folder and nothing
+    is deleted. The keys carry over from the newer store where it keeps them as the copy does, and end where it
+    does not (_keys_into). It is written down in restores.log, with the layout gone back from, and said loudly.
+
+    Returns what was done. None where there is nothing to go back from, where the update made no copy or its copy
+    cannot be used (_copy_to_go_back_to), or where it could not be put back, as while a copy put back before is not
+    yet written down in restores.log (_put_back): the store is then as it was, and it is the store's own to refuse,
+    as it always was. A second start finds the older layout and does nothing more."""
+    store = Path(store)
+    database = store / STORE_FILE
+    if not database.exists():
+        return None
+    try:
+        held = layout_of(database)
+    except BackupError:
+        return None                         # a store that cannot be read is the store's own to refuse, as before
+    if held is None or held <= layout:
+        return None
+    copy, why = _copy_to_go_back_to(store, layout)
+    if copy is None:
+        log.error("this store holds layout %d, from a newer version of Chronicle: this version knows layouts up to %d. "
+                  "It does not go back by itself: %s. The store is left as it is.", held, layout, why)
+        return None
+    now = now or datetime.now(timezone.utc)
+    try:
+        done, keys = _put_back(store, copy, layout, now, {WENT_BACK: held})
+    except (BackupError, OSError) as exc:
+        why = str(exc) if isinstance(exc, BackupError) else f"the files could not be moved: {type(exc).__name__}"
+        log.error("this store holds layout %d, from a newer version of Chronicle, and the copy the update made, %s, "
+                  "could not be put back: %s. The store is left as it is.", held, copy.name, why)
+        return None
+    _written_down(store, done)
+    log.warning("This store is from a newer version of Chronicle: it holds layout %d, and this version knows layouts "
+                "up to %d. The copy the update made, %s, is put back. The newer store is set aside in %s and nothing "
+                "is deleted. What was written since the update is there, not here.", held, layout, copy.name,
+                done["set_aside"])
+    _say_keys(*keys)
+    return done
+
+
+def newer_store_set_aside(store: Path, layout: int) -> dict[str, Any] | None:
+    """The store an older version set aside when it went back (go_back), for the version that can read it: its
+    file, when it was set aside, and the copy that was put back in its place. None where the last thing written in
+    restores.log is not a going back, where that store is no longer in its folder, or where this code cannot read
+    its layout either. So it is found from the first start of the newer version until a copy is put back, or the
+    folder is moved away."""
+    store = Path(store)
+    done = _lines(store / RESTORES)
+    last = done[-1] if done else {}
+    aside = last.get("set_aside")
+    if not isinstance(last.get(WENT_BACK), int) or not isinstance(aside, str) or not aside:
+        return None
+    database = store / SET_ASIDE / Path(aside).name / STORE_FILE
+    try:
+        held = layout_of(database) if database.is_file() else None
+    except BackupError:
+        return None
+    if held is None or held > layout:
+        return None
+    return {"store": database, "at": last.get("at"), "copy": last.get("copy"), "layout": held}
+
+
+def about_the_newer_store(store: Path, layout: int) -> list[str]:
+    """What is said, as lines for a person, of a store an older version set aside (newer_store_set_aside): where
+    it is, what it holds, and how to get it back. Nothing where there is none."""
+    found = newer_store_set_aside(store, layout)
+    if found is None:
+        return []
+    return [f"An older version of Chronicle was started on this store on {found['at']}. It put back the copy the "
+            f"update had made, {found['copy']}, and set the store aside as it was. What was written between the "
+            f"update and that start is in {found['store']}, and not in the store in use.",
+            f"To get it back: {program()} restore {quoted([str(found['store'])])}, then restart the service. The "
+            "store in use is set aside first and nothing is deleted. The two are not joined: what was written since "
+            "the older version started stays in the set-aside folder."]
+
+
+SAID_AT_EACH_START = "This is said at each start until a copy is put back, or that folder is moved away."
+
+
 def prepare(store: Path, layout: int, *, copy_first: bool = True) -> None:
-    """Everything a service does before it opens its store, however it was started: put back a copy a person
-    asked for, then make the copy that goes before a layout change. Raises BackupError when that copy is due and
-    cannot be made."""
+    """Everything a service does before it opens its store, however it was started: put right a start that was
+    cut off while a copy took the store's place, put back a copy a person asked for, go back to the copy an update
+    made where the store is of a newer layout than this code knows, then make the copy that goes before a layout
+    change, or write down that none is made, and say it where an older version set a store aside. Where the cut off
+    left two stores, the only copy put back is the store from before, and nothing goes back by itself, and while
+    the note of a copy put back stands because its line could not be written in restores.log, no copy is put back
+    at all (_put_back). Raises
+    BackupError when the copy before a layout change is due and cannot be made, and OSError where a store that
+    was set aside cannot be moved back, or has gone and left the folder without one (put_right)."""
     store = Path(store)
     if not store.is_dir():
         return
-    apply_pending_restore(store, layout)
+    from_before = put_right(store, layout)
+    apply_pending_restore(store, layout, only=from_before)
+    if from_before is None:
+        _not_without_its_store(store)
+        go_back(store, layout)
     if copy_first:
         copy_before_layout_change(store, layout)
+    else:
+        note_update_without_copy(store, layout)
+    said = about_the_newer_store(store, layout)
+    if said:
+        log.warning("%s", " ".join([*said, SAID_AT_EACH_START]))
 
 
 # ---------------------------------------------------------------------- a copy to hand to a caller
@@ -793,7 +1564,7 @@ def in_words(store: Path, policy: str) -> str:
     total = found["own"] + found["asked"] + found["before"]
     have = (f"{total} {'copy' if total == 1 else 'copies'}, {_size(found['bytes'])}, the newest {found['newest']}"
             if total else "none yet")
-    return f"{IN_WORDS.get(policy, IN_WORDS['manual'])} ({have})"
+    return f"{policy_in_words(policy)} ({have})"
 
 
 def cmd_backup(args: argparse.Namespace) -> int:
@@ -820,10 +1591,57 @@ def _waiting(state: Mapping[str, Any]) -> list[str]:
     if last:
         said.append(f"The last copy put back: {last.get('copy')}, on {last.get('at')}"
                     + (f". The store it replaced is in {last['set_aside']}" if last.get("set_aside") else ""))
+        if isinstance(last.get(WENT_BACK), int):
+            said.append(f"That was a start that found a store of a newer layout, {last[WENT_BACK]}, and went back "
+                        "by itself to the copy the update had made.")
+        ended = sum(n for n in (last.get("grants_ended"), last.get("grants_set_aside")) if isinstance(n, int))
+        kept, why = last.get("grants_kept"), last.get("keys_why")
+        if last.get("keys") == "kept":
+            if isinstance(kept, int) and kept > 0:
+                said.append(f"The {kept} key(s) that ChatGPT or Claude held were kept.")
+            if ended > 0:
+                said.append(f"It ended {ended} key(s) that only the copy held: each asks to connect again, with the "
+                            "token.")
+        elif ended > 0:
+            said.append((f"The keys could not be kept: {why}. " if isinstance(why, str) and why else "")
+                        + f"It ended {ended} key(s) that ChatGPT or Claude held: each asks to connect again, with the "
+                        f"token. {ADDED_AFTER}")
+        elif why == STORE_NOT_READ:         # none was ended, but the keys of the store it replaced open nothing now
+            said.append(f"The keys could not be kept: {why}. Each connector asks to connect again, with the token. "
+                        f"{ADDED_AFTER}")
     return said
 
 
-def _to_finish(env: Mapping[str, str]) -> str:
+KEYS_KEPT = ("The keys that ChatGPT and Claude hold are kept. A restore puts back the journal and the memories, not "
+             "the keys.")
+# Where the keys cannot be kept, the store that goes in holds the copy's connectors and no other. One added since the
+# copy was made is unknown to it, so the token cannot connect it: Chronicle's page answers it with unknown client_id.
+ADDED_AFTER = ("If Chronicle's page says \"unknown client_id\" instead of asking for the token, the copy does not know "
+               "that connector, since it was added after the copy was made: remove it in ChatGPT or Claude and add it "
+               "again.")
+KEYS_END = ("Putting this copy back ends every key that ChatGPT or Claude holds. Each connector asks to connect again, "
+            f"and you paste the token once in each. {ADDED_AFTER}")
+ONLY_THE_COPYS = ("The copy holds {count} key(s) that the store it replaces does not know. Those cannot be kept, so "
+                  "they end. Each of their connectors asks to connect again, and you paste the token once in each.")
+
+
+def about_the_keys(store: Path, copy: Path) -> str | None:
+    """What chronicle restore says of the keys before the copy is put back: that they are kept, with how many
+    only the copy holds and so end; or that they cannot be kept, why, that every one ends, and that a connector
+    added after the copy was made is removed and added again. None where no connector holds a key, here or in the
+    copy, and the store could be read to know it."""
+    present = Path(store) / STORE_FILE
+    why = keys_kept(present, copy)
+    if why is None:
+        only = _only_in_copy(present, copy)
+        said = ([KEYS_KEPT] if open_grants(present) else []) + ([ONLY_THE_COPYS.format(count=only)] if only else [])
+        return " ".join(said) or None
+    if why == STORE_NOT_READ or open_grants(copy) or open_grants(present):
+        return f"The keys cannot be kept: {why}. {KEYS_END}"
+    return None
+
+
+def how_to_restart(env: Mapping[str, str]) -> str:
     """How the service is restarted, for where this command runs. Inside a Fly.io machine it is Fly.io's own tool,
     on the person's own computer, with the app's name: Fly.io has no page with a restart on it. The
     name is the one Fly.io gave the machine, and is printed only when it has an app name's shape."""
@@ -832,10 +1650,15 @@ def _to_finish(env: Mapping[str, str]) -> str:
 
     if cloud.hosting_service(env) == "fly":
         app = (env.get("FLY_APP_NAME") or "").strip()
-        return ("To finish, restart the service. This is a Fly.io machine, so on your own computer: fly apps restart "
+        return ("This is a Fly.io machine, so on your own computer: fly apps restart "
                 + (app if FLY_APP.fullmatch(app) else "NAME, with your app's name for NAME"))
-    return ("To finish, restart the service. On your own computer: chronicle local stop, then chronicle local start. "
-            "In a cloud account: restart the service from the hosting service's own page.")
+    return (f"On your own computer: {program()} local stop, then {program()} local start. In a cloud account: restart "
+            "the service from the hosting service's own page.")
+
+
+def _to_finish(env: Mapping[str, str]) -> str:
+    """What a restore says last: that a restart finishes it, and how (how_to_restart)."""
+    return "To finish, restart the service. " + how_to_restart(env)
 
 
 def cmd_restore(args: argparse.Namespace) -> int:
@@ -850,13 +1673,14 @@ def cmd_restore(args: argparse.Namespace) -> int:
     if args.list or not args.copy:
         found = copies(store)
         if not found:
-            print(f"There are no copies in {folder(store)} yet. To make one now: chronicle backup")
+            print(f"There are no copies in {folder(store)} yet. To make one now: {program()} backup")
         else:
             print(f"The copies in {folder(store)}, the newest first:")
             for item in found:
                 print(f"  {item['name']:<54}{item['kind']:<26}{_size(item['bytes'])}")
-            print("To put one back, name it: chronicle restore NAME")
-        for line in _waiting(restore_state(store)):
+            print(f"To put one back, name it: {program()} restore NAME")
+        for line in [*_waiting(restore_state(store)), *about_the_newer_store(store, SCHEMA_VERSION),
+                     *about_the_store_from_before(store, SCHEMA_VERSION), *about_the_copy_not_written_down(store)]:
             print(line)
         return 0
     try:
@@ -864,10 +1688,25 @@ def cmd_restore(args: argparse.Namespace) -> int:
     except BackupError as exc:
         raise local.LocalError(str(exc)) from None
     print(f"The copy to put back: {copy} ({_size(copy.stat().st_size)}).")
-    print(f"The service puts it back the next time it starts. The store as it is now is set aside first, in "
-          f"{store / SET_ASIDE}, and nothing is deleted.")
+    state, from_before, _done = _cut_off(store)
+    if state == "two" and from_before is not None and not _same_file(copy, from_before / STORE_FILE):
+        for line in about_the_store_from_before(store, SCHEMA_VERSION):
+            print(line)
+        print(f"So the copy you named waits. To call it off: {program()} restore --cancel")
+        return 0
+    if state == "line":                     # it goes in only at a start that can write down the copy before
+        for line in about_the_copy_not_written_down(store):
+            print(line)
+        print(f"If the copy you named is put back, the store as it is then is set aside first, in {store / SET_ASIDE}, "
+              "and nothing is deleted.")
+    else:
+        print(f"The service puts it back the next time it starts. The store as it is now is set aside first, in "
+              f"{store / SET_ASIDE}, and nothing is deleted.")
+    keys = about_the_keys(store, copy)      # said only where a connector holds a key, and before anything is done
+    if keys:
+        print(keys)
     print(_to_finish(os.environ))
-    print("To call it off before then: chronicle restore --cancel")
+    print(f"To call it off before then: {program()} restore --cancel")
     return 0
 
 

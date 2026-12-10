@@ -514,7 +514,7 @@ class VisibleTests(KeptCase):
 
     def test_the_docstring_and_the_docs_name_each_one_and_count_the_blank_symbols(self):
         docstring = " ".join(store_module.visible.__doc__.split())
-        page = " ".join((ROOT / "docs" / "features.md").read_text(encoding="utf-8").split())
+        page = " ".join((ROOT / "docs" / "features-details.md").read_text(encoding="utf-8").split())
         for name, code in self.RULED.items():
             with self.subTest(name):
                 self.assertIn(f"{name} (U+{code:04X})", docstring)
@@ -541,7 +541,7 @@ class VisibleTests(KeptCase):
         self.assertOneLineEach(logs)
         self.assertIn(f"initialize from {kept[0]} {kept[1]} (protocol", logs.output[0])
         self.assertEqual(self.opened_as(self.client, transport), "code")
-        page = " ".join((ROOT / "docs" / "features.md").read_text(encoding="utf-8").split())
+        page = " ".join((ROOT / "docs" / "features-details.md").read_text(encoding="utf-8").split())
         self.assertIn("A name written in Khmer or Burmese", page)
 
     def test_none_of_them_changes_which_client_a_kept_name_names(self):
@@ -1011,7 +1011,7 @@ class LayoutTests(unittest.TestCase):
 
 class DocsTests(unittest.TestCase):
     def test_the_documents_say_what_is_kept_and_what_an_update_to_26_means(self):
-        features = (ROOT / "docs" / "features.md").read_text(encoding="utf-8")
+        features = (ROOT / "docs" / "features-details.md").read_text(encoding="utf-8")
         section = features.split("## Connections kept through a restart", 1)[1].split("\n## ", 1)[0]
         for words in ("Nothing is deleted.", "Store layout 26."):
             self.assertIn(words, section)
@@ -1043,13 +1043,13 @@ class DocsTests(unittest.TestCase):
                       "memory, when its connection was last used moves only if no writer holds the store at that "
                       "moment, and is otherwise left for a later call."):
             self.assertIn(words, flat)
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("(docs/features.md#connections-kept-through-a-restart)", readme)
+        readme = (ROOT / "docs" / "index.md").read_text(encoding="utf-8")
+        self.assertIn("(features-details.md#connections-kept-through-a-restart)", readme)
 
     def test_the_documents_give_the_numbers_the_code_keeps(self):
         """Before this test, nothing held features.md's 200 characters, its once a minute, or its quarter of
         a second."""
-        features = (ROOT / "docs" / "features.md").read_text(encoding="utf-8")
+        features = (ROOT / "docs" / "features-details.md").read_text(encoding="utf-8")
         section = features.split("## Connections kept through a restart", 1)[1].split("\n## ", 1)[0]
         flat = " ".join(section.split())
         self.assertEqual(Store.CLIENT_FIELD_MAX, 200)
@@ -1061,7 +1061,7 @@ class DocsTests(unittest.TestCase):
 
     def test_the_documents_say_which_client_a_kept_name_names_and_what_a_failed_hooks_line_reads(self):
         """The hint reads the name as given, and a failed hook's line reads the path the access line reads."""
-        features = (ROOT / "docs" / "features.md").read_text(encoding="utf-8")
+        features = (ROOT / "docs" / "features-details.md").read_text(encoding="utf-8")
         section = features.split("## Connections kept through a restart", 1)[1].split("\n## ", 1)[0]
         flat = " ".join(section.split())
         for words in ("**Which client a name names.** A call is placed by the name as the client gave it, never by "
