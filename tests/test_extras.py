@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 from pathlib import Path
@@ -248,6 +249,15 @@ class RequirementTests(unittest.TestCase):
                 self.assertEqual(extras.requirements("anthropic"), [])
         self.recorded(['anthropic <2, >=1.15 ; extra == "anthropic"', "plain; extra == 'anthropic'"])
         self.assertEqual(extras.requirements("anthropic"), ["anthropic<2,>=1.15", "plain"])
+
+    def test_a_long_line_that_brings_nothing_is_read_at_once(self):
+        """CodeQL's made-up line for this pattern: 0!* and then " !*" over and over. The pattern took the spaces
+        between two versions two ways where no comma stood, so each " !*" more doubled the time it took to find
+        that the line brings nothing, and 26 of them took about 20 seconds. It's read at once now."""
+        self.recorded(["0!*" + " !*" * 26])
+        started = time.perf_counter()
+        self.assertEqual(extras.requirements("anthropic"), [])
+        self.assertLess(time.perf_counter() - started, 1.0)
 
     def test_where_chronicle_was_not_installed_with_pip_nothing_is_listed(self):
         gone = mock.patch.object(importlib.metadata, "requires",

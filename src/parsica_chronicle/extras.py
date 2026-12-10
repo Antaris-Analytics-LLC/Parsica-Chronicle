@@ -54,7 +54,7 @@ COMMAND = "chronicle"               # the program's own command, as pip puts it 
 WHICH = shutil.which                # how a command is looked for on this computer's PATH; a test puts its own in
 # One line of what pip recorded of this install's requirements, when an extra brings it: another project's package
 # by its own name, the versions taken, and the extra. Nothing else is ever handed to pip.
-_BROUGHT = re.compile(r"""([A-Za-z0-9][A-Za-z0-9._-]*)\s*((?:[<>=!~]=?\s*[A-Za-z0-9.*]+\s*,?\s*)*);"""
+_BROUGHT = re.compile(r"""([A-Za-z0-9][A-Za-z0-9._-]*)\s*((?:[<>=!~]=?\s*[A-Za-z0-9.*]+\s*(?:,\s*)?)*);"""
                       r"""\s*extra\s*==\s*["']([A-Za-z0-9._-]+)["']\s*""")
 
 
